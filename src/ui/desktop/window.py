@@ -200,23 +200,23 @@ class PitWallWindow(QMainWindow):
         self._lbl_top_right.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         right_box.addWidget(self._lbl_top_right, 1)
 
-        self._btn_mic = QPushButton("🎙 ON")
+        self._btn_mic = QPushButton("● MIC ON")
         self._btn_mic.setToolTip("Ligar / Pausar Microfone Wake Word")
         self._btn_mic.clicked.connect(self._toggle_mic)
         right_box.addWidget(self._btn_mic)
 
-        self._btn_ov = QPushButton("📌 Overlays")
+        self._btn_ov = QPushButton("Overlays")
         self._btn_ov.setToolTip("Overlays transparentes BO2 no Monitor 1")
         self._ov_menu = self._build_overlay_menu()
         self._btn_ov.setMenu(self._ov_menu)
         right_box.addWidget(self._btn_ov)
 
-        self._btn_cfg = QPushButton("⚙")
+        self._btn_cfg = QPushButton("Config")
         self._btn_cfg.setToolTip("Configurações (Voz, Áudio, Overlays, Alertas)")
         self._btn_cfg.clicked.connect(self._open_settings)
         right_box.addWidget(self._btn_cfg)
 
-        self._btn_fs = QPushButton("⛶")
+        self._btn_fs = QPushButton("F11")
         self._btn_fs.setToolTip("Tela Cheia (F11)")
         self._btn_fs.clicked.connect(self.toggle_fullscreen)
         right_box.addWidget(self._btn_fs)
@@ -298,7 +298,7 @@ class PitWallWindow(QMainWindow):
         df_lay.setContentsMargins(9, 4, 9, 5)
         df_lay.setSpacing(0)
         self._lbl_delta_hdr = QLabel("DELTA:")
-        self._lbl_delta = QLabel("▼ 0.000s")
+        self._lbl_delta = QLabel("0.000s")
         df_lay.addWidget(self._lbl_delta_hdr)
         df_lay.addWidget(self._lbl_delta)
         right_t.addWidget(self._delta_frame)
@@ -370,13 +370,13 @@ class PitWallWindow(QMainWindow):
         pit_row = QHBoxLayout()
         pit_row.setSpacing(5)
         for lbl, cmd, accent in (
-            ("⛽ Comb. Fim", "/pit fuel auto", "pit"),
-            ("🛞 4 Pneus", "/pit tires all", "pit"),
-            ("🛞 Diant.", "/pit tires lf rf", "pit"),
-            ("🚫 Sem Pneus", "/pit tires none", "pit"),
-            ("✨ Vidro", "/pit ws", "pit"),
-            ("🛠 Fast Rep.", "/pit fr", "pit"),
-            ("✖ Limpar", "/pit clear", "danger"),
+            ("Comb. Fim", "/pit fuel auto", "pit"),
+            ("4 Pneus", "/pit tires all", "pit"),
+            ("Diant.", "/pit tires lf rf", "pit"),
+            ("Sem Pneus", "/pit tires none", "pit"),
+            ("Vidro", "/pit ws", "pit"),
+            ("Fast Rep.", "/pit fr", "pit"),
+            ("× Limpar", "/pit clear", "danger"),
         ):
             b = QPushButton(lbl)
             b.setProperty("qkind", accent)
@@ -389,12 +389,12 @@ class PitWallWindow(QMainWindow):
         chat_row = QHBoxLayout()
         chat_row.setSpacing(5)
         for lbl, cmd in (
-            ("💬 Box (#1)", "/chat 1"),
-            ("🏁 Saindo (#2)", "/chat 2"),
-            ("➡ Dir (#3)", "/chat 3"),
-            ("⬅ Esq (#4)", "/chat 4"),
-            ("👍 Obrigado (#5)", "/chat 5"),
-            ("🙏 Desculpa (#6)", "/chat 6"),
+            ("Box (#1)", "/chat 1"),
+            ("Saindo (#2)", "/chat 2"),
+            ("→ Dir (#3)", "/chat 3"),
+            ("← Esq (#4)", "/chat 4"),
+            ("Obrigado (#5)", "/chat 5"),
+            ("Desculpa (#6)", "/chat 6"),
         ):
             b = QPushButton(lbl)
             b.setProperty("qkind", "chat")
@@ -737,7 +737,7 @@ class PitWallWindow(QMainWindow):
         )
         self._act_ov_unlock.blockSignals(False)
         active_cnt = sum(1 for oid in self._ov_actions if (cfg.get(oid) or {}).get("enabled", False))
-        self._btn_ov.setText(f"📌 Overlays ({active_cnt})" if active_cnt else "📌 Overlays")
+        self._btn_ov.setText(f"Overlays ({active_cnt})" if active_cnt else "Overlays")
 
     def _toggle_overlay(self, oid: str, checked: bool) -> None:
         self.overlays.set_overlay_enabled(oid, checked)
@@ -872,7 +872,7 @@ class PitWallWindow(QMainWindow):
         mic_on = bool(self.app.voice and self.app.voice.is_running)
         if self._ui_cache.get("mic_on") != mic_on:
             self._ui_cache["mic_on"] = mic_on
-            self._btn_mic.setText("🎙 ON" if mic_on else "🔇 OFF")
+            self._btn_mic.setText("● MIC ON" if mic_on else "○ MIC OFF")
             self._btn_mic.setStyleSheet(
                 f"background: #173025; color: #57f296; border: 1px solid #2fd675; border-radius: 6px; padding: {px(5)}px {px(9)}px; font-size: {px(10.5)}px; font-weight: 800;"
                 if mic_on
@@ -979,9 +979,8 @@ class PitWallWindow(QMainWindow):
                 self._lbl_delta.setStyleSheet(
                     f"color: {'#ff5c6c' if is_pos else '#36e885'}; font-size: {px(20)}px; font-weight: 900; border: none; background: transparent;"
                 )
-            arrow = "▲" if is_pos else "▼"
             sign = "+" if is_pos else ""
-            self._lbl_delta.setText(f"{arrow} {sign}{delta:.3f}s")
+            self._lbl_delta.setText(f"{sign}{delta:.3f}s")
 
         self._s1_lbl[1].setText(f"{int(state.speed_kph)} km/h")
         self._s2_lbl[1].setText(f"{state.timing.lap_dist_pct * 100:.1f}%")

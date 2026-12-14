@@ -93,11 +93,18 @@ class HazardBannerWidget(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.drawRoundedRect(inner, 4, 4)
 
-        font_main = make_font(pixel_size=max(11, int(12 * s)), weight=QFont.Weight.Bold)
-        p.setFont(font_main)
-        p.setPen(text_col)
         prefix = "▲  " if self._mode in ("yellow", "red") else "●  "
-        p.drawText(inner, Qt.AlignmentFlag.AlignCenter, prefix + self._main_text)
+        full_main = prefix + self._main_text
+        px_main = max(11, int(12 * s))
+        font_main = make_font(pixel_size=px_main, weight=QFont.Weight.Bold)
+        p.setFont(font_main)
+        avail_w = max(40, int(inner.width() - 14))
+        if p.fontMetrics().horizontalAdvance(full_main) > avail_w and px_main > 10:
+            font_main = make_font(pixel_size=max(10, px_main - 2), weight=QFont.Weight.Bold)
+            p.setFont(font_main)
+        main_txt = p.fontMetrics().elidedText(full_main, Qt.TextElideMode.ElideRight, avail_w)
+        p.setPen(text_col)
+        p.drawText(inner, Qt.AlignmentFlag.AlignCenter, main_txt)
 
         sub_font = make_font(pixel_size=max(9, int(9.5 * s)), weight=QFont.Weight.Bold)
         p.setFont(sub_font)

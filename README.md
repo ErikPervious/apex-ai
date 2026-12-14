@@ -1,6 +1,28 @@
 # Apex AI
 
-Engenheiro de Corrida desktop nativo em Python (`PySide6`) para **iRacing** no Windows: leitura de telemetria a 60 Hz pela SDK oficial, comandos de pit stop e chat por voz em pt-BR (chame por **"Apex"** ou **"Engenheiro"**), painel de Pit Wall para segundo monitor, overlays transparentes *click-through* para o monitor principal e estratégia sob demanda com Gemini.
+Engenheiro de Corrida desktop nativo em Python (`PySide6`) para **iRacing** no Windows: leitura de telemetria a 60 Hz pela SDK oficial, comandos de pit stop e chat por voz em pt-BR (chame por **"Apex"** ou **"Engenheiro"**, ou use **Push-to-Talk** com botão único ou combinação no volante), painel de Pit Wall para segundo monitor, overlays transparentes *click-through* para o monitor principal e estratégia sob demanda com Gemini.
+
+![Painel de Pit Wall — Apex AI](docs/images/pitwall_hud.png)
+
+## Interface & Overlays Transparentes (Monitor 1)
+
+Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *click-through* quando travados e salvam sua posição automaticamente:
+
+| Standings BO2 (Grid, Bandeiras, Montadoras e ±iR) | Relative BO2 (Cores por Volta, Pista e SOF) |
+| :---: | :---: |
+| ![Overlay Standings BO2](docs/images/overlay_standings.png) | ![Overlay Relative BO2](docs/images/overlay_relative.png) |
+
+| Telemetria de Inputs 60 Hz (Pedais, ABS, RPM e Volante) | Spotter Visual + Rejoin Helper (`HOLD` / `Caution` / `Clear`) |
+| :---: | :---: |
+| ![Overlay Inputs 60 Hz](docs/images/overlay_inputs.png) | ![Overlay Spotter e Rejoin](docs/images/overlay_rejoin.png) |
+
+<details>
+<summary><b>Configurações — Voz, Push-to-Talk (combos como RSB + A), Áudio, Overlays e Alertas</b></summary>
+<br>
+<p align="center">
+  <img src="docs/images/settings_ptt.png" alt="Configurações Apex AI — Voz e Push-to-Talk" width="540">
+</p>
+</details>
 
 ## Conformidade com o iRacing Sporting Code / EAC
 

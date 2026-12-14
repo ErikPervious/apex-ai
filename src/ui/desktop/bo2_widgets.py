@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from src.telemetry.irating_calc import format_irating_k
@@ -223,10 +223,31 @@ class Bo2StandingsWidget(QWidget):
             if entry.pos_delta != 0:
                 chg_bg = QColor(62, 122, 68, 242) if entry.pos_delta > 0 else QColor(142, 70, 62, 242)
                 p.fillRect(QRectF(x_chg, y, col_chg_w, row_h - 0.7), chg_bg)
+                tri_s = max(3.5, 4.4 * scale)
+                tri_cx = x_chg + col_chg_w * 0.30
+                tri_cy = y + row_h * 0.50
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor("#ffffff"))
+                if entry.pos_delta > 0:
+                    tri = QPolygonF([
+                        QPointF(tri_cx, tri_cy - tri_s * 0.7),
+                        QPointF(tri_cx - tri_s * 0.85, tri_cy + tri_s * 0.65),
+                        QPointF(tri_cx + tri_s * 0.85, tri_cy + tri_s * 0.65),
+                    ])
+                else:
+                    tri = QPolygonF([
+                        QPointF(tri_cx, tri_cy + tri_s * 0.7),
+                        QPointF(tri_cx - tri_s * 0.85, tri_cy - tri_s * 0.65),
+                        QPointF(tri_cx + tri_s * 0.85, tri_cy - tri_s * 0.65),
+                    ])
+                p.drawPolygon(tri)
                 p.setPen(QColor("#ffffff"))
                 p.setFont(make_font(pixel_size=px_chg, weight=QFont.Weight.Medium))
-                arrow = "▲" if entry.pos_delta > 0 else "▼"
-                p.drawText(QRectF(x_chg, y, col_chg_w, row_h), Qt.AlignmentFlag.AlignCenter, f"{arrow}{abs(entry.pos_delta)}")
+                p.drawText(
+                    QRectF(x_chg + col_chg_w * 0.44, y, col_chg_w * 0.52, row_h),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    str(abs(entry.pos_delta)),
+                )
 
             p.fillRect(QRectF(x_num, y, col_num_w, row_h - 0.7), QColor("#ffffff"))
             p.setPen(QColor("#0a0a0c"))
@@ -354,12 +375,12 @@ class Bo2RelativeWidget(QWidget):
         p.setPen(QColor("#f8fafc"))
         f_hdr = make_font(pixel_size=max(10, int(round(12.2 * scale))), weight=QFont.Weight.Medium)
         p.setFont(f_hdr)
-        p.drawText(QRectF(8, 0, w * 0.24, hdr_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"🛣 {state.weather.track_temp_c:.0f}°C")
+        p.drawText(QRectF(8, 0, w * 0.24, hdr_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"PISTA {state.weather.track_temp_c:.0f}°C")
         sof_txt = format_irating_k(state.sof) if state.sof > 0 else "-.-k"
         p.drawText(QRectF(w * 0.24, 0, w * 0.26, hdr_h), Qt.AlignmentFlag.AlignCenter, f"SOF {sof_txt}")
         inc_lim = str(state.incidents.incident_limit) if state.incidents.incident_limit else "∞"
         p.drawText(QRectF(w * 0.50, 0, w * 0.24, hdr_h), Qt.AlignmentFlag.AlignCenter, f"×{state.incidents.my_incident_count}/{inc_lim}")
-        p.drawText(QRectF(w * 0.74, 0, w * 0.26 - 8, hdr_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"◷ {datetime.now().strftime('%H:%M')}")
+        p.drawText(QRectF(w * 0.74, 0, w * 0.26 - 8, hdr_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, datetime.now().strftime("%H:%M"))
 
         rel = state.relative
         p_idx = next((i for i, r in enumerate(rel) if r.is_player), len(rel) // 2)

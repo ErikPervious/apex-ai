@@ -1,0 +1,580 @@
+from __future__ import annotations
+
+import argparse
+from collections import deque
+from datetime import datetime
+import json
+from pathlib import Path
+import threading
+import time
+from typing import Any
+
+from dotenv import load_dotenv
+import yaml
+
+from src.actions.pit_controller import PitController
+from src.ai.strategist import RaceStrategist
+from src.audio.alerts import AlertPriority
+from src.audio.player import AudioPlayer
+from src.audio.tts_client import EdgeTTSClient, create_tts_client
+from src.audio.voice_listener import WakeWordVoiceListener
+from src.input.hotkeys import HotkeyManager
+from src.input.ptt import PushToTalkMonitor
+from src.rules.engine import DEFAULT_ENABLED_RULES, RulesConfig, RulesEngine
+from src.telemetry.base import TelemetryClient
+from src.telemetry.lap_analyzer import LapCornerAnalyzer
+from src.telemetry.monitor import create_client, load_settings, render_plain
+from src.telemetry.session_store import SessionStore
+from src.telemetry.state import RaceState
+
+
+class RaceEngineerApp:
+    """Orquestrador principal: Telemetria + Regras + Pit + Voz Wake-Word + Estrategista IA + App Desktop."""
+
+    def __init__(
+        self,
+        settings: dict[str, Any],
+        config_path: Path = Path("config/settings.yaml"),
+        mode: str | None = None,
+        dry_run_audio: bool = False,
+        enable_voice: bool | None = None,
+    ) -> None:
+        self.settings = settings
+        self.config_path = config_path
+
+        tel_cfg = settings.get("telemetry", {})
+        alert_cfg = settings.get("alerts", {})
+        audio_cfg = settings.get("audio", {})
+        ai_cfg = settings.get("ai", {})
+        voice_cfg = settings.get("voice", {})
+
+        self.capture_hz = float(tel_cfg.get("capture_hz", 60))
+        self.rules_hz = float(tel_cfg.get("rules_hz", 2))
+
+        self._feed_lock = threading.Lock()
+        self._feed: deque[dict[str, str]] = deque(maxlen=60)
+        self._rc_log: deque[dict[str, str]] = deque(maxlen=30)
+        self.session_store = SessionStore(base_dir=Path("data/sessions"), mock_dir=Path("cache/mock_sessions"))
+        self._fallback_radio_log = Path("cache/mock_sessions") / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_radio.jsonl"
+
+        chosen_mode = mode or tel_cfg.get("mode", "auto")
+        self.telemetry: TelemetryClient = create_client(chosen_mode, settings)
+        self.tts = create_tts_client(settings)
+
+        self.audio = AudioPlayer(
+            output_device=audio_cfg.get("output_device"),
+            sample_rate=int(audio_cfg.get("sample_rate", 24000)),
+            global_cooldown_sec=float(alert_cfg.get("global_cooldown_sec", 4.0)),
+            cache_dir=Path(audio_cfg.get("cache_dir", "cache/audio")),
+            tts_client=self.tts,
+            radio_filter=bool(audio_cfg.get("radio_filter", False)),
+            dry_run=dry_run_audio,
+            on_play_callback=self._on_radio_play,
+        )
+
+        merged_rules = dict(DEFAULT_ENABLED_RULES)
+        if isinstance(alert_cfg.get("rules"), dict):
+            for k, v in alert_cfg["rules"].items():
+                merged_rules[k] = bool(v)
+
+        self.rules = RulesEngine(
+            config=RulesConfig(
+                low_fuel_laps_warning=float(alert_cfg.get("low_fuel_laps_warning", 3.0)),
+                low_fuel_laps_critical=float(alert_cfg.get("low_fuel_laps_critical", 1.5)),
+                incident_warning_delta=int(alert_cfg.get("incident_warning_delta", 1)),
+                enabled_rules=merged_rules,
+            ),
+            audio_player=self.audio,
+        )
+
+        self.pit = PitController(
+            telemetry_client=self.telemetry,
+            audio_player=self.audio,
+        )
+
+        coach_cfg = settings.get("coaching", {})
+        self.lap_analyzer = LapCornerAnalyzer(
+            output_dir=Path("data/sessions"),
+            session_store=self.session_store,
+            enabled=merged_rules.get("corner_coaching", True),
+            min_callout_interval_sec=float(coach_cfg.get("min_callout_interval_sec", 50.0)),
+            gain_threshold_sec=float(coach_cfg.get("gain_threshold_sec", -0.30)),
+            loss_threshold_sec=float(coach_cfg.get("loss_threshold_sec", 0.48)),
+            min_baseline_laps=int(coach_cfg.get("min_baseline_laps", 2)),
+        )
+
+        self.strategist = RaceStrategist(
+            model=str(ai_cfg.get("text_model", "gemini-3.5-flash-lite")),
+            audio_player=self.audio,
+            pit_controller=self.pit,
+            lap_analyzer=self.lap_analyzer,
+            session_store=self.session_store,
+        )
+
+        self._state_lock = threading.Lock()
+        self._latest_state: RaceState = RaceState()
+        self._stop_event = threading.Event()
+        self._loop_thread: threading.Thread | None = None
+        self._overlay_callbacks: list[Any] = []
+
+        hk_cfg = settings.get("hotkeys", {})
+        self.hotkeys: HotkeyManager | None = None
+        if hk_cfg.get("enabled", False) and hk_cfg.get("bindings"):
+            self.hotkeys = HotkeyManager(
+                bindings=hk_cfg["bindings"],
+                on_trigger=self.handle_command,
+            )
+
+        voice_enabled = voice_cfg.get("enabled", True) if enable_voice is None else enable_voice
+        voice_mode = str(voice_cfg.get("mode") or "wake_word")
+        ptt_binding = voice_cfg.get("ptt_binding")
+        self.voice: WakeWordVoiceListener | None = WakeWordVoiceListener(
+            wake_words=list(voice_cfg.get("wake_words") or ["apex", "engenheiro"]),
+            on_command=self._on_voice_command,
+            mic_device=voice_cfg.get("mic_device"),
+            energy_threshold=float(voice_cfg.get("energy_threshold", 0.015)),
+            language=str(voice_cfg.get("language", "pt-BR")),
+            mode=voice_mode,
+        )
+        self.ptt = PushToTalkMonitor(
+            binding=str(ptt_binding) if ptt_binding else None,
+            on_press=self._on_ptt_press,
+            on_release=self._on_ptt_release,
+        )
+        self._voice_autostart = bool(voice_enabled)
+
+    def _current_radio_log_path(self) -> Path:
+        state = self.latest_state
+        if state.connected and state.car_name != "Unknown" and state.track_name != "Unknown":
+            _, radio_path = self.lap_analyzer.ensure_session_files(state)
+            return radio_path
+        return self._fallback_radio_log
+
+    def _append_radio_audit(self, record: dict[str, Any]) -> None:
+        try:
+            path = self._current_radio_log_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"ts": datetime.now().isoformat(timespec="seconds"), **record}, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    def _add_feed(self, kind: str, tag: str, text: str) -> None:
+        entry = {
+            "kind": kind,
+            "tag": tag,
+            "text": text,
+            "time": datetime.now().strftime("%H:%M:%S"),
+        }
+        with self._feed_lock:
+            self._feed.append(entry)
+        self._append_radio_audit({"kind": kind, "tag": tag, "text": text})
+
+    def add_race_control_event(self, text: str) -> None:
+        entry = {
+            "text": text.upper(),
+            "time": datetime.now().strftime("%H:%M:%S"),
+        }
+        with self._feed_lock:
+            self._rc_log.append(entry)
+
+    def get_recent_feed(self) -> list[dict[str, str]]:
+        with self._feed_lock:
+            return list(self._feed)
+
+    def get_race_control_log(self) -> list[dict[str, str]]:
+        with self._feed_lock:
+            return list(self._rc_log)
+
+    def _on_radio_play(self, key: str, text: str) -> None:
+        print(f"\n[RADIO] ({key}) {text}", flush=True)
+        self._add_feed("radio", f"RÁDIO · {key}", text)
+
+    def _on_voice_command(self, command: str) -> None:
+        print(f"\n[VOZ PILOTO] {command}", flush=True)
+        self._add_feed("pilot", "PILOTO (VOZ)", command)
+        self.handle_command(command)
+
+    def _on_ptt_press(self) -> None:
+        if self.voice is not None and self.voice.is_running:
+            self.voice.begin_ptt()
+
+    def _on_ptt_release(self) -> None:
+        if self.voice is not None:
+            self.voice.end_ptt()
+
+    @property
+    def latest_state(self) -> RaceState:
+        with self._state_lock:
+            return self._latest_state
+
+    def register_overlay_callback(self, cb: Any) -> None:
+        self._overlay_callbacks.append(cb)
+
+    def get_public_settings(self) -> dict[str, Any]:
+        ov_raw = self.settings.get("overlays") if isinstance(self.settings.get("overlays"), dict) else {}
+        return {
+            "voice": {
+                "enabled": bool(self.voice and self.voice.is_running),
+                "mode": self.voice.mode if self.voice else "wake_word",
+                "ptt_binding": self.ptt.binding,
+                "wake_words": list(self.voice.wake_words) if self.voice else [],
+                "mic_device": self.voice.mic_device if self.voice else None,
+                "energy_threshold": self.voice.energy_threshold if self.voice else 0.015,
+            },
+            "audio": {
+                "radio_filter": self.audio.radio_filter,
+                "edge_rate": self.tts.rate if isinstance(self.tts, EdgeTTSClient) else "+40%",
+                "output_device": self.audio.output_device,
+            },
+            "alerts": {
+                "rules": dict(self.rules.config.enabled_rules),
+            },
+            "overlays": dict(ov_raw),
+        }
+
+    def apply_settings_update(self, patch: dict[str, Any]) -> dict[str, Any]:
+        """Aplica alteracoes vindas das Configuracoes ao vivo e salva em config/settings.yaml."""
+        rules_patch = patch.get("alerts", {}).get("rules")
+        if isinstance(rules_patch, dict):
+            for rule_id, enabled in rules_patch.items():
+                self.rules.set_rule_enabled(rule_id, bool(enabled))
+            self.lap_analyzer.enabled = self.rules.is_rule_enabled("corner_coaching")
+            self.settings.setdefault("alerts", {})["rules"] = dict(self.rules.config.enabled_rules)
+
+        audio_patch = patch.get("audio", {})
+        if "radio_filter" in audio_patch:
+            self.audio.radio_filter = bool(audio_patch["radio_filter"])
+            self.settings.setdefault("audio", {})["radio_filter"] = self.audio.radio_filter
+        if "output_device" in audio_patch:
+            self.audio.output_device = audio_patch["output_device"]
+            self.settings.setdefault("audio", {})["output_device"] = self.audio.output_device
+        if "edge_rate" in audio_patch and isinstance(self.tts, EdgeTTSClient):
+            rate_str = str(audio_patch["edge_rate"]).strip()
+            if rate_str:
+                self.tts.rate = rate_str
+                self.settings.setdefault("audio", {})["edge_rate"] = rate_str
+
+        voice_patch = patch.get("voice", {})
+        if self.voice is not None and voice_patch:
+            self.voice.update_config(
+                wake_words=voice_patch.get("wake_words"),
+                energy_threshold=voice_patch.get("energy_threshold"),
+                mic_device=voice_patch.get("mic_device", ...),
+                mode=voice_patch.get("mode"),
+            )
+            if "ptt_binding" in voice_patch:
+                self.ptt.set_binding(voice_patch.get("ptt_binding"))
+            if "enabled" in voice_patch:
+                want_on = bool(voice_patch["enabled"])
+                if want_on and not self.voice.is_running:
+                    self.voice.start()
+                elif not want_on and self.voice.is_running:
+                    self.voice.stop()
+            self._sync_ptt_running()
+            v_cfg = self.settings.setdefault("voice", {})
+            v_cfg["enabled"] = self.voice.is_running
+            v_cfg["mode"] = self.voice.mode
+            v_cfg["ptt_binding"] = self.ptt.binding
+            v_cfg["wake_words"] = list(self.voice.wake_words)
+            v_cfg["mic_device"] = self.voice.mic_device
+            v_cfg["energy_threshold"] = self.voice.energy_threshold
+
+        overlays_patch = patch.get("overlays")
+        if isinstance(overlays_patch, dict):
+            ov_cfg = self.settings.setdefault("overlays", {})
+            for key, val in overlays_patch.items():
+                if isinstance(val, dict) and isinstance(ov_cfg.get(key), dict):
+                    ov_cfg[key].update(val)
+                else:
+                    ov_cfg[key] = val
+            for cb in list(self._overlay_callbacks):
+                try:
+                    cb(dict(ov_cfg))
+                except Exception:
+                    pass
+
+        try:
+            with self.config_path.open("w", encoding="utf-8") as fh:
+                yaml.safe_dump(self.settings, fh, sort_keys=False, allow_unicode=True)
+        except Exception as exc:
+            print(f"[AVISO] Falha ao salvar {self.config_path}: {exc}")
+
+        if not patch.get("_silent"):
+            self._add_feed("pit", "CONFIG", "Configurações atualizadas e salvas.")
+            self.add_race_control_event("CONFIGURAÇÕES ATUALIZADAS")
+        return self.get_public_settings()
+
+    def _sync_ptt_running(self) -> None:
+        need_ptt = bool(
+            self.voice is not None
+            and self.voice.is_running
+            and self.voice.mode in ("ptt", "both")
+            and self.ptt.binding
+        )
+        if need_ptt and not self.ptt.is_running:
+            self.ptt.start()
+        elif not need_ptt and self.ptt.is_running:
+            self.ptt.stop()
+
+    def start(self, enable_hotkeys: bool = True) -> None:
+        self.audio.start()
+        self._stop_event.clear()
+        self._loop_thread = threading.Thread(target=self._telemetry_loop, name="TelemetryLoop", daemon=True)
+        self._loop_thread.start()
+        if enable_hotkeys and self.hotkeys is not None:
+            self.hotkeys.start()
+        if self._voice_autostart and self.voice is not None:
+            self.voice.start()
+        self._sync_ptt_running()
+
+    def stop(self) -> None:
+        self.ptt.stop()
+        if self.voice is not None:
+            self.voice.stop()
+        if self.hotkeys is not None:
+            self.hotkeys.stop()
+        self._stop_event.set()
+        if self._loop_thread is not None:
+            self._loop_thread.join(timeout=3.0)
+            self._loop_thread = None
+        self.audio.stop()
+        self.telemetry.disconnect()
+
+    def _telemetry_loop(self) -> None:
+        capture_interval = 1.0 / max(1.0, self.capture_hz)
+        rules_interval = 1.0 / max(0.5, self.rules_hz)
+        last_rules_eval = 0.0
+
+        while not self._stop_event.is_set():
+            tick_start = time.monotonic()
+            state = self.telemetry.read_state()
+            with self._state_lock:
+                self._latest_state = state
+
+            callout = self.lap_analyzer.record_frame(state)
+            if callout is not None and self.rules.is_rule_enabled("corner_coaching"):
+                self.audio.enqueue_tts(
+                    text=callout.message,
+                    key=f"coach_c{callout.corner_id}_{int(callout.timestamp_sec)}",
+                    priority=AlertPriority.LOW,
+                    cooldown_sec=30.0,
+                    category="coach",
+                )
+                self.add_race_control_event(f"COACH C{callout.corner_id} ({callout.delta_sec:+.1f}s)")
+
+            if (tick_start - last_rules_eval) >= rules_interval:
+                last_rules_eval = tick_start
+                events = self.rules.evaluate(state)
+                for ev in events:
+                    self.add_race_control_event(ev.reason)
+
+            elapsed = time.monotonic() - tick_start
+            sleep_for = capture_interval - elapsed
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+
+    def handle_command(self, line: str) -> bool:
+        """Processa comandos /pit, /chat, /status ou perguntas/comandos livres ao Engenheiro."""
+        cmd = line.strip()
+        if not cmd:
+            return True
+
+        low = cmd.lower()
+        if low in ("/quit", "/exit", "sair"):
+            return False
+
+        if low in ("/help", "ajuda"):
+            print(
+                "\nComandos disponiveis:\n"
+                "  <qualquer frase/comando> -> Ex: 'coloca 30 litros e troca os 4 pneus' ou 'como esta o combustivel?'\n"
+                "  /status                  -> Exibe snapshot atual da telemetria\n"
+                "  /pit fuel auto|<litros>  -> Ajusta combustivel no box\n"
+                "  /pit tires all|left|right|none|lf rf -> Troca de pneus\n"
+                "  /pit ws | /pit fr | /pit clear       -> Para-brisa, Fast Repair ou limpar tudo\n"
+                "  /chat <1-15>             -> Enviar macro de chat do iRacing\n"
+                "  /quit                    -> Encerrar o aplicativo\n"
+            )
+            return True
+
+        state = self.latest_state
+
+        if low == "/status":
+            print("\n" + render_plain(state) + "\n")
+            return True
+
+        if low.startswith("/pit"):
+            self._handle_pit_command(cmd, state)
+            return True
+
+        if low.startswith("/chat"):
+            parts = cmd.split()
+            if len(parts) == 2 and parts[1].isdigit():
+                macro = int(parts[1])
+                if 1 <= macro <= 15:
+                    rec = self.pit.send_chat_macro(macro)
+                    msg = f"Macro de chat {macro} {'enviada' if rec else 'ignorada (cooldown)'}."
+                    print(f"[CHAT] {msg}")
+                    self._add_feed("pit", "CHAT", msg)
+                    self.add_race_control_event(f"CHAT MACRO #{macro} ENVIADA")
+                    return True
+            print("Uso: /chat <1-15>")
+            return True
+
+        resp = self.strategist.ask(cmd, state, speak=True)
+        print(f"[ENGENHEIRO | {resp.source} | {resp.latency_ms} ms | {resp.context_bytes} B]: {resp.text}")
+        self._append_radio_audit(
+            {
+                "kind": "qa_audit",
+                "question": cmd,
+                "reply": resp.text,
+                "source": resp.source,
+                "latency_ms": resp.latency_ms,
+                "executed_actions": resp.executed_actions,
+                "lap": state.timing.current_lap,
+                "pos": state.player_position,
+                "fuel_l": round(state.fuel.level_l, 2),
+            }
+        )
+        if resp.executed_actions:
+            summary = ", ".join(resp.executed_actions)
+            self._add_feed("pit", f"PIT ({resp.source.upper()})", summary)
+            self.add_race_control_event(f"PIT: {summary}")
+        return True
+
+    def _handle_pit_command(self, cmd: str, state: RaceState) -> None:
+        parts = cmd.lower().split()
+        if len(parts) < 2:
+            print("Uso: /pit <fuel|tires|ws|fr|clear> ...")
+            return
+
+        sub = parts[1]
+        msg = ""
+        if sub == "clear":
+            self.pit.clear_all()
+            msg = "Todos os serviços de box limpos."
+        elif sub == "ws":
+            self.pit.tearoff_windshield()
+            msg = "Limpeza de para-brisa ativada."
+        elif sub == "fr":
+            self.pit.fast_repair()
+            msg = "Fast Repair ativado."
+        elif sub == "fuel":
+            if len(parts) < 3 or parts[2] == "auto":
+                liters = self.pit.set_fuel_to_finish(state)
+                msg = (
+                    f"Combustível ajustado automaticamente para {liters:.1f} L."
+                    if liters is not None
+                    else "Ainda sem média por volta para cálculo automático."
+                )
+            else:
+                try:
+                    liters_val = float(parts[2])
+                except ValueError:
+                    print("Uso: /pit fuel <litros|auto>")
+                    return
+                self.pit.set_fuel(liters_val)
+                msg = f"Combustível ajustado para {liters_val:.1f} L."
+        elif sub == "tires":
+            args = parts[2:]
+            if not args or args == ["all"]:
+                self.pit.change_all_tires()
+                msg = "Troca dos 4 pneus ativada."
+            elif args == ["left"]:
+                self.pit.change_left_tires()
+                msg = "Troca dos pneus esquerdos (LF/LR) ativada."
+            elif args == ["right"]:
+                self.pit.change_right_tires()
+                msg = "Troca dos pneus direitos (RF/RR) ativada."
+            elif args == ["none"]:
+                self.pit.change_tires(lf=False, rf=False, lr=False, rr=False)
+                msg = "Troca de pneus desmarcada."
+            else:
+                wheels = set(args)
+                self.pit.change_tires(
+                    lf="lf" in wheels,
+                    rf="rf" in wheels,
+                    lr="lr" in wheels,
+                    rr="rr" in wheels,
+                )
+                sel = ", ".join(sorted(wheels & {"lf", "rf", "lr", "rr"})) or "nenhum"
+                msg = f"Troca de pneus configurada: {sel}."
+        else:
+            print("Subcomando desconhecido. Use: /pit <fuel|tires|ws|fr|clear>")
+            return
+
+        print(f"[PIT] {msg}")
+        self._add_feed("pit", "PIT", msg)
+        self.add_race_control_event(msg)
+
+
+def main() -> None:
+    load_dotenv()
+    parser = argparse.ArgumentParser(description="Engenheiro de Corrida Hibrido para iRacing (App Desktop Nativo)")
+    parser.add_argument("--mode", choices=("auto", "iracing", "mock"), default=None, help="Fonte de telemetria")
+    parser.add_argument("--config", type=Path, default=Path("config/settings.yaml"), help="Arquivo settings.yaml")
+    parser.add_argument("--dry-run-audio", action="store_true", help="Executa sem reproduzir audio no dispositivo")
+    parser.add_argument("--no-ui", action="store_true", help="Executa apenas no terminal (sem janela desktop)")
+    parser.add_argument("--no-voice", action="store_true", help="Nao inicia a escuta continua do microfone")
+    parser.add_argument("--ask", type=str, default=None, help="Executa uma pergunta/comando unico e encerra")
+    args = parser.parse_args()
+
+    settings = load_settings(args.config)
+    one_shot = bool(args.ask)
+    app = RaceEngineerApp(
+        settings=settings,
+        config_path=args.config,
+        mode=args.mode,
+        dry_run_audio=args.dry_run_audio,
+        enable_voice=False if (one_shot or args.no_voice) else None,
+    )
+    app.start(enable_hotkeys=not one_shot)
+
+    time.sleep(0.25)
+
+    try:
+        if args.ask:
+            app.handle_command(args.ask)
+            app.audio.wait_until_idle(timeout=20.0)
+            return
+
+        if not args.no_ui:
+            try:
+                from src.ui.desktop.window import run_desktop_app
+            except ModuleNotFoundError as exc:
+                print(
+                    f"[ERRO] Dependencia nao encontrada ({exc}).\n"
+                    "Use o Python do ambiente virtual: .\\.venv\\Scripts\\python.exe -m src.main --mode auto\n"
+                    "Ou abra clicando duas vezes em abrir_engenheiro.bat"
+                )
+                return
+
+            print("Abrindo Painel Secundario do Engenheiro (App Desktop Nativo)...", flush=True)
+            run_desktop_app(app)
+            return
+
+        voice_info = (
+            f"ON (wake: {', '.join(app.voice.wake_words)})"
+            if (app.voice and app.voice.is_running)
+            else "OFF"
+        )
+        print(
+            "=== Engenheiro de Corrida Hibrido (Terminal) ===\n"
+            f"Telemetria: {app.latest_state.source.upper()} | Voz: {type(app.tts).__name__} ({app.tts.voice_name}) | "
+            f"Radio FX: {'ON' if app.audio.radio_filter else 'OFF'} | Microfone: {voice_info}\n"
+        )
+        while True:
+            try:
+                line = input("Piloto > ")
+            except EOFError:
+                break
+            if not app.handle_command(line):
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.stop()
+
+
+if __name__ == "__main__":
+    main()

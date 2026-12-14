@@ -1,0 +1,94 @@
+telemetry:
+  mode: auto
+  capture_hz: 60
+  rules_hz: 2
+  reconnect_interval_sec: 2.0
+  fuel_avg_window_laps: 5
+mock:
+  track_name: Autodromo Jose Carlos Pace (Interlagos)
+  car_name: Ferrari 296 GT3
+  lap_length_km: 4.309
+  base_lap_time_sec: 93.5
+  speed_multiplier: 6.0
+  initial_fuel_l: 22.0
+  fuel_per_lap_l: 2.85
+alerts:
+  global_cooldown_sec: 4.0
+  low_fuel_laps_warning: 3.0
+  low_fuel_laps_critical: 1.5
+  incident_warning_delta: 1
+  rules:
+    fuel_low: true
+    fuel_critical: true
+    best_lap: false
+    incident_warning: true
+    incident_near_limit: true
+    rain_starting: true
+    track_wet: true
+    track_drying: true
+    rival_ahead_pit: true
+    rival_behind_pit: false
+    abs_heavy: true
+    yellow_flag: true
+    blue_flag: true
+    white_flag: false
+    black_flag: true
+    corner_coaching: true
+    rejoin_voice: true
+coaching:
+  min_callout_interval_sec: 50.0
+  gain_threshold_sec: -0.3
+  loss_threshold_sec: 0.48
+  min_baseline_laps: 2
+audio:
+  output_device: null
+  sample_rate: 24000
+  radio_filter: true
+  cache_dir: cache/audio
+  tts_provider: edge
+  edge_voice: pt-BR-AntonioNeural
+  edge_rate: +40%
+voice:
+  enabled: true
+  mode: wake_word
+  ptt_binding: null
+  wake_words:
+  - apex
+  - engenheiro
+  mic_device: null
+  energy_threshold: 0.015
+  language: pt-BR
+hotkeys:
+  enabled: false
+  bindings: {}
+ai:
+  text_model: gemini-3.5-flash-lite
+  tts_model: gemini-2.5-flash-preview-tts
+  tts_voice: Orus
+  language: pt-BR
+overlays:
+  locked: true
+  standings:
+    enabled: true
+    x: 24
+    y: 34
+    w: 620
+    h: 310
+  relative:
+    enabled: true
+    x: 2046
+    y: 1096
+    w: 490
+    h: 272
+  spotter_rejoin:
+    enabled: false
+    x: 1040
+    y: 18
+    w: 480
+    h: 78
+  inputs:
+    enabled: true
+    x: 1045
+    y: 1268
+    w: 470
+    h: 98

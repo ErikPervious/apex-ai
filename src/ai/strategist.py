@@ -1,0 +1,380 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import itertools
+import json
+import logging
+import os
+import time
+from typing import Any
+
+from dotenv import load_dotenv
+
+from src.actions.command_router import CommandRouter
+from src.actions.pit_controller import PitController
+from src.audio.alerts import AlertPriority
+from src.audio.player import AudioPlayer
+from src.rules.engine import RulesEngine
+from src.telemetry.lap_analyzer import LapCornerAnalyzer
+from src.telemetry.session_store import SessionStore
+from src.telemetry.state import RaceState, decode_pit_service_plan, format_lap_time
+
+try:
+    from google import genai
+    from google.genai import types
+except ImportError:  # pragma: no cover
+    genai = None
+    types = None
+
+logger = logging.getLogger(__name__)
+
+
+ENGINEER_SYSTEM_PROMPT = """Você é um Engenheiro de Corrida experiente falando ao vivo pelo rádio com o piloto no simulador iRacing.
+
+REGRAS ESTRITAS (ZERO ALUCINAÇÃO):
+- Responda SEMPRE em JSON válido no formato exato:
+  {"reply": "frase curta falada no radio", "actions": []}
+- O campo "reply" deve estar em Português do Brasil (pt-BR), com no máximo 2 frases curtas (até 35 palavras), sem markdown, asteriscos ou emojis.
+- Baseie-se EXCLUSIVAMENTE nos números do JSON de telemetria fornecido. Se um dado for null ou ausente, diga objetivamente que ainda não está disponível — NUNCA invente números, combustível ou pneus de adversários.
+- Para desgaste dos seus pneus, use apenas "tire_stint_estimate".
+- Se o piloto perguntar "o que vamos fazer no box", "o que está programado/marcado no box/pit", responda EXCLUSIVAMENTE com base em "pit_and_stint.scheduled_pit_service" (litros marcados, pneus selecionados, para-brisa, reparo rápido; se tudo falso, diga que não há nada programado no box).
+- Se o piloto pedir APENAS/SÓ/SOMENTE um serviço no box (ex: "apenas abastecer 50 litros" ou "só trocar os pneus"), inclua SEMPRE {"name": "clear_all", "params": {}} como PRIMEIRA ação em "actions" antes do serviço desejado para desmarcar o restante.
+- Só preencha "actions" se o piloto pedir explicitamente uma ação de box/chat. Ações permitidas (WHITELIST):
+  - {"name": "set_fuel", "params": {"liters": <numero 0..150>}}
+  - {"name": "set_fuel_auto", "params": {}}
+  - {"name": "clear_fuel", "params": {}}
+  - {"name": "change_tires", "params": {"lf": true/false, "rf": true/false, "lr": true/false, "rr": true/false}}
+  - {"name": "clear_tires", "params": {}}
+  - {"name": "tearoff_windshield", "params": {}}
+  - {"name": "fast_repair", "params": {}}
+  - {"name": "clear_all", "params": {}}
+  - {"name": "send_chat_macro", "params": {"macro_index": <1..15>}}
+- Para perguntas puramente informativas ou estratégicas, mantenha "actions": [].
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class StrategyResponse:
+    text: str
+    source: str  # "local_command" | "gemini" | "local_fallback"
+    latency_ms: int
+    context_bytes: int
+    executed_actions: list[str] = field(default_factory=list)
+
+
+class RaceStrategist:
+    """Estrategista sob demanda: comandos locais instantaneos + Gemini Flash anti-alucinacao."""
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str = "gemini-3.5-flash-lite",
+        audio_player: AudioPlayer | None = None,
+        pit_controller: PitController | None = None,
+        lap_analyzer: LapCornerAnalyzer | None = None,
+        session_store: SessionStore | None = None,
+        temperature: float = 0.1,
+    ) -> None:
+        load_dotenv()
+        self._api_key = (api_key or os.getenv("GEMINI_API_KEY") or "").strip()
+        self.model = model
+        self._audio = audio_player
+        self._pit = pit_controller
+        self._lap_analyzer = lap_analyzer
+        self._session_store = session_store
+        self.temperature = temperature
+        self._router = CommandRouter()
+        self._reply_seq = itertools.count(1)
+        self._client = None
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(
+            genai is not None
+            and self._api_key
+            and self._api_key != "sua_chave_aqui"
+        )
+
+    def _get_client(self):
+        if genai is None or types is None:
+            raise RuntimeError("Pacote 'google-genai' nao instalado.")
+        if not self.is_configured:
+            raise RuntimeError("GEMINI_API_KEY nao configurada.")
+        if self._client is None:
+            self._client = genai.Client(api_key=self._api_key)
+        return self._client
+
+    def build_context(self, state: RaceState) -> dict[str, Any]:
+        snapshot = state.to_ai_snapshot()
+        stint = RulesEngine.estimate_stint_status(state)
+        snapshot["tire_stint_estimate"] = {
+            "stint_laps": stint.stint_laps,
+            "pace_drop_sec": stint.pace_drop_sec,
+            "wear_level": stint.wear_level,
+        }
+        if self._lap_analyzer is not None:
+            snapshot["corner_analysis"] = self._lap_analyzer.to_ai_summary()
+        if self._session_store is not None:
+            career = self._session_store.get_ai_career_context(
+                state.car_name, state.track_name, state.session_environment
+            )
+            if career:
+                snapshot["career_history"] = career
+        return snapshot
+
+    def ask(
+        self,
+        question: str,
+        state: RaceState,
+        speak: bool = True,
+    ) -> StrategyResponse:
+        """Processa comando direto localmente (< 2 ms) ou consulta Gemini Flash com validacao estrita."""
+        t0 = time.monotonic()
+
+        routed = self._router.try_handle_local(question, state, self._pit)
+        if routed.handled:
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            self._speak_if_needed(routed.reply, speak)
+            return StrategyResponse(
+                text=routed.reply,
+                source="local_command",
+                latency_ms=latency_ms,
+                context_bytes=0,
+                executed_actions=routed.executed_descriptions,
+            )
+
+        context = self.build_context(state)
+        context_json = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+        executed_actions: list[str] = []
+
+        if self.is_configured:
+            try:
+                text, raw_actions = self._call_gemini_structured(question, context_json)
+                if raw_actions and self._pit is not None:
+                    valid = self._router.validate_raw_actions(raw_actions)
+                    if valid:
+                        executed_actions = self._router.execute_actions(valid, state, self._pit)
+                source = "gemini"
+            except Exception as exc:
+                logger.warning("Falha na API Gemini (%s). Usando fallback local.", exc)
+                print(f"[AVISO IA] Gemini indisponivel ({exc}). Usando resposta local.", flush=True)
+                text = self._local_fallback(question, state)
+                source = "local_fallback"
+        else:
+            text = self._local_fallback(question, state)
+            source = "local_fallback"
+
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        self._speak_if_needed(text, speak)
+
+        return StrategyResponse(
+            text=text,
+            source=source,
+            latency_ms=latency_ms,
+            context_bytes=len(context_json.encode("utf-8")),
+            executed_actions=executed_actions,
+        )
+
+    def _speak_if_needed(self, text: str, speak: bool) -> None:
+        if speak and self._audio is not None and text:
+            self._audio.enqueue_tts(
+                text=text,
+                key=f"ai_reply_{next(self._reply_seq)}",
+                priority=AlertPriority.NORMAL,
+                cooldown_sec=0.0,
+                category="ai",
+            )
+
+    def _call_gemini_structured(self, question: str, context_json: str) -> tuple[str, list[dict[str, Any]]]:
+        assert types is not None
+        client = self._get_client()
+        prompt = (
+            f"TELEMETRIA ATUAL (JSON):\n{context_json}\n\n"
+            f"FALA DO PILOTO:\n{question.strip()}"
+        )
+        response = client.models.generate_content(
+            model=self.model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=ENGINEER_SYSTEM_PROMPT,
+                temperature=self.temperature,
+                max_output_tokens=220,
+                response_mime_type="application/json",
+            ),
+        )
+        raw_text = (getattr(response, "text", None) or "").strip()
+        if not raw_text:
+            raise RuntimeError("Gemini Flash retornou resposta vazia.")
+
+        try:
+            parsed = json.loads(raw_text)
+            reply = str(parsed.get("reply") or "").strip()
+            actions = parsed.get("actions") if isinstance(parsed.get("actions"), list) else []
+            if not reply:
+                reply = "Entendido, piloto."
+            return " ".join(reply.split()), actions
+        except json.JSONDecodeError:
+            # Fallback seguro caso o modelo devolva texto puro: nunca executa acoes nao estruturadas
+            return " ".join(raw_text.split()), []
+
+    @staticmethod
+    def _local_fallback(question: str, state: RaceState) -> str:
+        """Classificador local rapido quando GEMINI_API_KEY nao esta configurada."""
+        q = question.lower()
+        stint = RulesEngine.estimate_stint_status(state)
+
+        if any(
+            w in q
+            for w in (
+                "o que vamos fazer",
+                "o que iamos fazer",
+                "o que íamos fazer",
+                "programado",
+                "marcado no box",
+                "marcado pro box",
+                "marcado no pit",
+                "serviços do box",
+                "servicos do box",
+            )
+        ):
+            plan = decode_pit_service_plan(state.pit.pit_sv_flags, state.pit.pit_sv_fuel_l)
+            if not plan["has_any_service"]:
+                return "Não há nenhum serviço programado no box agora — tudo está desmarcado."
+            items: list[str] = []
+            if plan["fuel_enabled"]:
+                items.append(f"abastecer {plan['fuel_liters']:.0f} litros")
+            if plan["tires"]:
+                items.append(f"trocar {plan['tires_summary']}")
+            if plan["windshield_tearoff"]:
+                items.append("limpar o para-brisa")
+            if plan["fast_repair"]:
+                items.append("reparo rápido")
+            return "Programado para o box: " + ", ".join(items) + "."
+
+        if any(w in q for w in ("irating", "i-rating", "sof", "rating", "pontos de ir", "ganho de ir")):
+            parts = []
+            if state.sof > 0:
+                parts.append(f"SOF do split em {state.sof}")
+            if state.player_irating_delta is not None:
+                sign = "ganhando" if state.player_irating_delta >= 0 else "perdendo"
+                parts.append(f"em P{state.player_position} você está {sign} cerca de {abs(state.player_irating_delta)} pontos de iRating")
+            elif state.player_irating:
+                parts.append(f"seu iRating atual é {state.player_irating}")
+            return (". ".join(parts) + ".") if parts else "Dados de iRating ainda não disponíveis nesta sessão."
+
+        if any(w in q for w in ("frente", "tras", "trás", "gap", "rival", "advers", "atras", "atrás", "distancia")):
+            parts = []
+            if state.rival_ahead and state.rival_ahead.gap_to_player_sec is not None:
+                pit_txt = " e está nos boxes" if state.rival_ahead.on_pit_road else ""
+                parts.append(
+                    f"Carro da frente em P{state.rival_ahead.position} está a {abs(state.rival_ahead.gap_to_player_sec):.1f} segundos{pit_txt}"
+                )
+            if state.rival_behind and state.rival_behind.gap_to_player_sec is not None:
+                pit_txt = " e entrou nos boxes" if state.rival_behind.on_pit_road else ""
+                parts.append(
+                    f"carro de trás em P{state.rival_behind.position} a {abs(state.rival_behind.gap_to_player_sec):.1f} segundos{pit_txt}"
+                )
+            return (". ".join(parts) + ".") if parts else "Sem adversários próximos registrados agora."
+
+        if any(w in q for w in ("freio", "abs", "balanco", "balanço")):
+            bias = state.diagnostics.brake_bias_pct
+            abs_txt = "ABS atuando nas freadas fortes" if state.incidents.brake_abs_active else "frenagem estável sem excesso de ABS"
+            if bias is not None:
+                return f"Balanço de freio em {bias:.1f} por cento, {abs_txt}. Pista a {state.weather.track_temp_c:.0f} graus."
+            return f"{abs_txt[0].upper() + abs_txt[1:]}. Pista a {state.weather.track_temp_c:.0f} graus."
+
+        if any(w in q for w in ("estrateg", "estratég", "janela")):
+            laps = state.fuel.laps_remaining
+            if laps is not None:
+                return f"Autonomia para {laps:.1f} voltas, stint na volta {stint.stint_laps} com desgaste {stint.wear_level}. Planeje a parada faltando duas voltas de combustível."
+            return "Ainda coletando consumo por volta para calcular a janela de pit."
+
+        if any(w in q for w in ("bandeira", "aderencia", "aderência", "estado da pista")):
+            flag_map = {
+                "green": "verde",
+                "yellow": "amarela",
+                "yellow_waving": "amarela agitada",
+                "caution": "amarela de safety car",
+                "blue": "azul",
+                "white": "branca",
+                "black": "preta",
+                "checkered": "quadriculada",
+                "red": "vermelha",
+                "debris": "detritos",
+                "repair": "de reparo obrigatório",
+            }
+            flags_pt = ", ".join(flag_map.get(f, f) for f in state.active_flags) if state.active_flags else "verde"
+            return (
+                f"Bandeira {flags_pt}, superfície {state.weather.track_wetness.label_pt.lower()} "
+                f"a {state.weather.track_temp_c:.0f} graus e {state.weather.precipitation_pct:.0f} por cento de chuva."
+            )
+
+        if any(w in q for w in ("incidente", "offtrack", "off-track", "limite", "penalidade", "dano", "fast repair")):
+            lim = f" de {state.incidents.incident_limit}" if state.incidents.incident_limit else ""
+            rep_req = state.diagnostics.pit_repair_left_sec
+            rep_opt = state.diagnostics.pit_opt_repair_left_sec
+            has_meatball = "repair" in state.active_flags
+            if rep_req > 0:
+                rep_txt = f" Reparo obrigatório de {rep_req:.0f} segundos."
+            elif has_meatball:
+                rep_txt = " Atenção, bandeira de reparo obrigatório ativa! Você precisa entrar nos boxes."
+            elif rep_opt > 0:
+                rep_txt = f" Reparo opcional de {rep_opt:.0f} segundos."
+            else:
+                rep_txt = " Sem reparos pendentes."
+            fr = state.pit.fast_repairs_remaining
+            fr_txt = "Nenhum reparo rápido disponível." if fr == 0 else ("Um reparo rápido disponível." if fr == 1 else f"{fr} reparos rápidos disponíveis.")
+            return f"Você está com {state.incidents.my_incident_count} incidentes{lim}.{rep_txt} {fr_txt}"
+
+        if any(w in q for w in ("situacao", "situação", "motor", "marcha")):
+            pos_txt = f"em P{state.player_position}" if state.player_position > 0 else "em sessão de treino"
+            wt = f", água a {state.diagnostics.water_temp_c:.0f} graus" if state.diagnostics.water_temp_c is not None else ""
+            ot = f" e óleo a {state.diagnostics.oil_temp_c:.0f} graus" if state.diagnostics.oil_temp_c is not None else ""
+            mb = " Atenção: bandeira de reparo obrigatório ativa!" if "repair" in state.active_flags else ""
+            return (
+                f"Carro {pos_txt}, marcha {state.gear} a {int(state.speed_kph)} quilômetros por hora"
+                f"{wt}{ot}. {state.incidents.my_incident_count} incidentes registrados.{mb}"
+            )
+
+        if any(w in q for w in ("combust", "fuel", "gasolina", "box", "parar", "pit", "tanque", "autonomia")):
+            lvl = state.fuel.level_l
+            laps = state.fuel.laps_remaining
+            if laps is not None:
+                return (
+                    f"Você tem {lvl:.1f} litros no tanque, autonomia para {laps:.1f} voltas. "
+                    f"Desgaste estimado do stint está {stint.wear_level} com {stint.stint_laps} voltas."
+                )
+            return f"Você tem {lvl:.1f} litros no tanque. Ainda calculando a média por volta."
+
+        if any(w in q for w in ("chuva", "clima", "pista", "temp", "molhad", "seca")):
+            return (
+                f"Pista a {state.weather.track_temp_c:.0f} graus, "
+                f"condição {state.weather.track_wetness.label_pt.lower()} com {state.weather.precipitation_pct:.0f} por cento de chuva."
+            )
+
+        if any(w in q for w in ("pressao", "pressão", "composto", "bar")):
+            comp_pt = "de chuva" if state.tires.compound_label == "W" else "seco"
+            fl = state.tires.fl.cold_pressure_bar
+            rl = state.tires.rl.cold_pressure_bar
+            if fl is not None and rl is not None:
+                return f"Você está com composto {comp_pt}, pressão fria de {fl:.2f} bar na dianteira e {rl:.2f} bar na traseira."
+            return f"Você está com composto {comp_pt}. Pressão fria ainda não reportada pela SDK."
+
+        if any(w in q for w in ("pneu", "stint", "ritmo", "volta", "desgaste", "tempo")):
+            best = format_lap_time(state.timing.best_lap_time_sec)
+            return (
+                f"Volta {stint.stint_laps} do stint, desgaste estimado {stint.wear_level}. "
+                f"Melhor volta {best}."
+            )
+
+        pos_prefix = f"Posição P{state.player_position}, " if state.player_position > 0 else "Sessão de treino, "
+        fuel_txt = (
+            f"combustível para {state.fuel.laps_remaining:.1f} voltas"
+            if state.fuel.laps_remaining is not None
+            else f"{state.fuel.level_l:.1f} litros no tanque"
+        )
+        mb = " Atenção: bandeira de reparo obrigatório ativa." if "repair" in state.active_flags else ""
+        return (
+            f"{pos_prefix}volta {state.timing.current_lap}, "
+            f"{fuel_txt} e {state.incidents.my_incident_count} incidentes.{mb}"
+        )

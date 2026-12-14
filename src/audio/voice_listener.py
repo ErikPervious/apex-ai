@@ -45,6 +45,7 @@ class WakeWordVoiceListener:
         language: str = "pt-BR",
         sample_rate: int = 16000,
         mode: str = "wake_word",
+        should_listen: Callable[[], bool] | None = None,
     ) -> None:
         self.wake_words = [w.strip() for w in (wake_words or ["apex", "engenheiro"]) if w.strip()] or ["apex", "engenheiro"]
         self.on_command = on_command
@@ -54,6 +55,7 @@ class WakeWordVoiceListener:
         self.language = language
         self.sample_rate = sample_rate
         self.mode = mode if mode in VALID_VOICE_MODES else "wake_word"
+        self.should_listen = should_listen
 
         self._stop_event = threading.Event()
         self._capture_thread: threading.Thread | None = None
@@ -119,6 +121,8 @@ class WakeWordVoiceListener:
 
     def begin_ptt(self) -> None:
         if not self.is_running or self.mode not in ("ptt", "both"):
+            return
+        if self.should_listen is not None and not self.should_listen():
             return
         with self._ptt_lock:
             if self._ptt_active:
@@ -221,6 +225,16 @@ class WakeWordVoiceListener:
                 self._restore_idle_status()
                 while not self._stop_event.is_set():
                     data, _ = stream.read(blocksize)
+                    if self.should_listen is not None and not self.should_listen():
+                        self._last_rms = 0.0
+                        is_recording = False
+                        recording_chunks = []
+                        pre_buffer.clear()
+                        with self._ptt_lock:
+                            self._ptt_active = False
+                            self._ptt_chunks = []
+                        continue
+
                     pcm = data.reshape(-1)
                     rms = float(np.sqrt(np.mean((pcm.astype(np.float32) / 32768.0) ** 2)))
                     self._last_rms = rms

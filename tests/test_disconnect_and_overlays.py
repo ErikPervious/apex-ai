@@ -128,3 +128,54 @@ def test_overlays_auto_hide_when_disconnected_or_in_garage() -> None:
     assert not any(w.isVisible() for w in mgr.windows.values())
 
     mgr.close_all()
+
+
+def test_ai_voice_ptt_and_ui_blocked_when_disconnected() -> None:
+    from pathlib import Path
+    from unittest.mock import MagicMock
+
+    from src.main import RaceEngineerApp
+    from src.telemetry.monitor import load_settings
+    from src.ui.desktop.window import PitWallWindow
+
+    qapp = QApplication.instance() or QApplication([])
+    cfg = load_settings(Path("config/settings.yaml"))
+    for k in ("standings", "relative", "spotter_rejoin", "inputs"):
+        cfg["overlays"][k]["enabled"] = False
+
+    app = RaceEngineerApp(cfg, mode="iracing", dry_run_audio=True, enable_voice=False)
+    app.strategist.ask = MagicMock()
+    app.pit.clear_all = MagicMock()
+
+    with app._state_lock:
+        app._latest_state = RaceState(source="iracing", connected=False, is_on_track=False)
+
+    # Tentativas de IA, pit, voz e PTT fora de sessao nao devem gastar tokens nem disparar acoes
+    app.handle_command("Qual a melhor estratégia de pit agora?")
+    app.handle_command("/pit clear")
+    app._on_voice_command("como esta o combustivel?")
+    app._on_ptt_press()
+    assert app.strategist.ask.call_count == 0
+    assert app.pit.clear_all.call_count == 0
+    assert app.voice is not None and not app.voice.is_ptt_active
+
+    # No PitWallWindow, controles interativos ficam desabilitados fora do jogo e reativam ao conectar
+    win = PitWallWindow(app)
+    win._refresh_ui()
+    qapp.processEvents()
+    assert not any(t.isEnabled() for t in win._tiles.values())
+    assert not any(b.isEnabled() for b in win._quick_buttons)
+    assert not win._ed_cmd.isEnabled()
+    assert not win._btn_send.isEnabled()
+
+    with app._state_lock:
+        app._latest_state = RaceState(source="iracing", connected=True, is_on_track=True)
+    win._refresh_ui()
+    qapp.processEvents()
+    assert all(t.isEnabled() for t in win._tiles.values())
+    assert all(b.isEnabled() for b in win._quick_buttons)
+    assert win._ed_cmd.isEnabled()
+    assert win._btn_send.isEnabled()
+
+    win.close()
+    app.stop()

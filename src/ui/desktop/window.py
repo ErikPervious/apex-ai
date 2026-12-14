@@ -610,8 +610,9 @@ class PitWallWindow(QMainWindow):
         self._lbl_top_right.setStyleSheet(f"color: #b7c4d4; font-size: {px(10.5)}px; font-weight: 700; border: none;")
 
         hbtn_css = (
-            f"background-color: #1c2430; color: #cfdbe8; border: 1px solid #2e3b4c; "
-            f"border-radius: 6px; padding: {px(5)}px {px(10)}px; font-size: {px(11.5)}px; font-weight: 700;"
+            f"QPushButton {{ background-color: #1c2430; color: #cfdbe8; border: 1px solid #2e3b4c; "
+            f"border-radius: 6px; padding: {px(5)}px {px(10)}px; font-size: {px(11.5)}px; font-weight: 700; }}"
+            f"QPushButton:disabled {{ background-color: #131820; color: #4e5b6e; border-color: #1f2733; }}"
         )
         self._btn_ov.setStyleSheet(hbtn_css)
         self._btn_cfg.setStyleSheet(hbtn_css)
@@ -661,11 +662,13 @@ class PitWallWindow(QMainWindow):
                 f"QPushButton {{ background: {bg}; color: {fg}; border: 1px solid {brd}; border-radius: 6px; "
                 f"padding: {px(5)}px {px(8)}px; font-size: {px(10.5)}px; font-weight: 700; }}"
                 f"QPushButton:hover {{ border-color: #56c8ff; background: #263344; }}"
+                f"QPushButton:disabled {{ background: #131820; color: #4e5b6e; border-color: #1f2733; }}"
             )
 
         self._ed_cmd.setStyleSheet(
-            f"background-color: #10151c; color: #eef3f8; border: 1px solid #293444; "
-            f"border-radius: 6px; padding: {px(6)}px {px(10)}px; font-size: {px(11.5)}px;"
+            f"QLineEdit {{ background-color: #10151c; color: #eef3f8; border: 1px solid #293444; "
+            f"border-radius: 6px; padding: {px(6)}px {px(10)}px; font-size: {px(11.5)}px; }}"
+            f"QLineEdit:disabled {{ background-color: #0f141b; color: #566477; border-color: #1c2430; }}"
         )
 
         self._lbl_ahead_name.setStyleSheet(f"color: #eef3f8; font-size: {px(12)}px; font-weight: 800;")
@@ -821,9 +824,14 @@ class PitWallWindow(QMainWindow):
         self._dispatch_async(txt)
 
     def _dispatch_async(self, command: str) -> None:
+        if not self.app.latest_state.connected:
+            return
+
         def _worker() -> None:
             if command == "__BOX_THIS_LAP__":
                 state = self.app.latest_state
+                if not state.connected:
+                    return
                 liters = self.app.pit.set_fuel_to_finish(state)
                 self.app.pit.change_all_tires()
                 self.app.pit.send_chat_macro(1)
@@ -841,6 +849,30 @@ class PitWallWindow(QMainWindow):
         stint = RulesEngine.estimate_stint_status(state)
         px = lambda base: max(9, int(round(base * self._scale)))
         is_conn = state.connected
+
+        if self._ui_cache.get("controls_enabled") != is_conn:
+            self._ui_cache["controls_enabled"] = is_conn
+            for tile in self._tiles.values():
+                tile.setEnabled(is_conn)
+            for qb in self._quick_buttons:
+                qb.setEnabled(is_conn)
+            self._ed_cmd.setEnabled(is_conn)
+            self._btn_send.setEnabled(is_conn)
+            self._ed_cmd.setPlaceholderText(
+                "Fale 'Apex...' ou 'Engenheiro...' ou digite um comando (ex: apenas abastecer 50)..."
+                if is_conn
+                else "Aguardando sessão no iRacing (IA e comandos em standby para não gastar tokens)..."
+            )
+            if not is_conn:
+                self._delta_frame.setStyleSheet(
+                    "QFrame#deltaCard { background-color: #161d26; border: 1.5px solid #2b3748; border-radius: 7px; }"
+                )
+                self._lbl_delta.setStyleSheet(
+                    f"color: #64748b; font-size: {px(20)}px; font-weight: 900; border: none; background: transparent;"
+                )
+            else:
+                self._delta_frame.setStyleSheet("")
+                self._ui_cache.pop("delta_pos", None)
 
         if is_conn:
             self._ui_cache["inputs_active"] = True
@@ -1032,8 +1064,11 @@ class PitWallWindow(QMainWindow):
 
         voice = self.app.voice
         speaking = self.app.audio.is_speaking
-        rms = voice.last_rms if voice else 0.0
-        if voice and voice.is_ptt_active:
+        rms = voice.last_rms if (voice and is_conn) else 0.0
+        if not is_conn:
+            v_status = "ENG AUDIO FEED · STANDBY (AGUARDANDO SESSÃO NO IRACING)"
+            speaking = False
+        elif voice and voice.is_ptt_active:
             v_status = "ENG AUDIO FEED · ● PTT ATIVO (SOLTE PARA ENVIAR)"
         elif speaking:
             v_status = "ENG AUDIO FEED · FALANDO NO RÁDIO"
@@ -1046,7 +1081,7 @@ class PitWallWindow(QMainWindow):
                 v_status = f"ENG AUDIO FEED · OUVINDO '{voice.wake_words[0].upper()}'"
         else:
             v_status = "ENG AUDIO FEED · MICROFONE PAUSADO"
-        self._waveform.push_level(rms=max(rms, 0.35 if (voice and voice.is_ptt_active) else rms), speaking=speaking, status_text=v_status)
+        self._waveform.push_level(rms=max(rms, 0.35 if (is_conn and voice and voice.is_ptt_active) else rms), speaking=speaking, status_text=v_status)
 
         feed = self.app.get_recent_feed()[-5:]
         feed_sig = tuple((f["time"], f["kind"], f["text"]) for f in feed)
@@ -1069,62 +1104,76 @@ class PitWallWindow(QMainWindow):
         elif cur_tab == 1:
             self._bo2_relative.set_state(state)
 
-        my_last = state.timing.last_lap_time_sec
-        if state.rival_ahead:
-            ra = state.rival_ahead
-            pit_s = "  [PIT]" if ra.on_pit_road else ""
-            self._lbl_ahead_name.setText(f"P{ra.position}  {ra.driver_name.upper()}{pit_s}")
-            self._lbl_ahead_gap.setText(f"-{abs(ra.gap_to_player_sec):.2f}s" if ra.gap_to_player_sec is not None else "--")
-            if my_last and ra.last_lap_time_sec:
-                diff_a = ra.last_lap_time_sec - my_last  # positivo = voce foi mais rapido (ganhou tempo)
-                tag_a = f"GANHO: +{diff_a:.2f}s/v" if diff_a >= 0 else f"PERDA: {diff_a:.2f}s/v"
-                self._lbl_ahead_sub.setText(f"{tag_a}  ·  MELHOR: {format_lap_time(ra.best_lap_time_sec)}")
-                self._bar_ahead.set_delta(max(-1.0, min(1.0, diff_a / 1.0)))
-            else:
-                self._lbl_ahead_sub.setText(f"MELHOR: {format_lap_time(ra.best_lap_time_sec)}")
-                self._bar_ahead.set_delta(0.0)
-        else:
-            self._lbl_ahead_name.setText("LÍDER DA CORRIDA")
+        if not is_conn:
+            self._lbl_ahead_name.setText("AGUARDANDO SESSÃO")
             self._lbl_ahead_gap.setText("--")
-            self._lbl_ahead_sub.setText("AR LIMPO À FRENTE")
+            self._lbl_ahead_sub.setText("--")
             self._bar_ahead.set_delta(0.0)
-
-        if state.player_position > 0:
-            self._lbl_player_pos.setText(f"P{state.player_position}  VOCÊ (P{state.player_position}/{state.total_cars})")
-        else:
-            self._lbl_player_pos.setText(f"VOCÊ  ·  {state.session_type.upper()}")
-        self._lbl_player_car.setText(f"{state.car_name.upper()}  ·  INC: {inc}x")
-
-        if state.rival_behind:
-            rb = state.rival_behind
-            pit_s = "  [PIT]" if rb.on_pit_road else ""
-            self._lbl_behind_name.setText(f"P{rb.position}  {rb.driver_name.upper()}{pit_s}")
-            self._lbl_behind_gap.setText(f"+{abs(rb.gap_to_player_sec):.2f}s" if rb.gap_to_player_sec is not None else "--")
-            if my_last and rb.last_lap_time_sec:
-                diff_b = rb.last_lap_time_sec - my_last  # positivo = abrindo vantagem, negativo = rival chegando
-                tag_b = f"ABRINDO: +{diff_b:.2f}s/v" if diff_b >= 0 else f"CHEGANDO: {diff_b:.2f}s/v"
-                self._lbl_behind_sub.setText(f"{tag_b}  ·  MELHOR: {format_lap_time(rb.best_lap_time_sec)}")
-                self._bar_behind.set_delta(max(-1.0, min(1.0, diff_b / 1.0)))
-            else:
-                self._lbl_behind_sub.setText(f"MELHOR: {format_lap_time(rb.best_lap_time_sec)}")
-                self._bar_behind.set_delta(0.0)
-        else:
-            self._lbl_behind_name.setText("SEM CARRO ATRÁS")
+            self._lbl_player_pos.setText("FORA DO JOGO")
+            self._lbl_player_car.setText("AGUARDANDO IRACING")
+            self._lbl_behind_name.setText("--")
             self._lbl_behind_gap.setText("--")
             self._lbl_behind_sub.setText("--")
             self._bar_behind.set_delta(0.0)
+            self._lbl_extra_1.setText("P--  --")
+            self._lbl_extra_2.setText("P--  --")
+        else:
+            my_last = state.timing.last_lap_time_sec
+            if state.rival_ahead:
+                ra = state.rival_ahead
+                pit_s = "  [PIT]" if ra.on_pit_road else ""
+                self._lbl_ahead_name.setText(f"P{ra.position}  {ra.driver_name.upper()}{pit_s}")
+                self._lbl_ahead_gap.setText(f"-{abs(ra.gap_to_player_sec):.2f}s" if ra.gap_to_player_sec is not None else "--")
+                if my_last and ra.last_lap_time_sec:
+                    diff_a = ra.last_lap_time_sec - my_last  # positivo = voce foi mais rapido (ganhou tempo)
+                    tag_a = f"GANHO: +{diff_a:.2f}s/v" if diff_a >= 0 else f"PERDA: {diff_a:.2f}s/v"
+                    self._lbl_ahead_sub.setText(f"{tag_a}  ·  MELHOR: {format_lap_time(ra.best_lap_time_sec)}")
+                    self._bar_ahead.set_delta(max(-1.0, min(1.0, diff_a / 1.0)))
+                else:
+                    self._lbl_ahead_sub.setText(f"MELHOR: {format_lap_time(ra.best_lap_time_sec)}")
+                    self._bar_ahead.set_delta(0.0)
+            else:
+                self._lbl_ahead_name.setText("LÍDER DA CORRIDA")
+                self._lbl_ahead_gap.setText("--")
+                self._lbl_ahead_sub.setText("AR LIMPO À FRENTE")
+                self._bar_ahead.set_delta(0.0)
 
-        extras = [r for r in state.rivals if r.position > state.player_position + 1][:2]
-        self._lbl_extra_1.setText(
-            f"P{extras[0].position} {extras[0].driver_name.split()[-1].upper()}  +{abs(extras[0].gap_to_player_sec or 0):.2f}s"
-            if len(extras) >= 1
-            else "P--  --"
-        )
-        self._lbl_extra_2.setText(
-            f"P{extras[1].position} {extras[1].driver_name.split()[-1].upper()}  +{abs(extras[1].gap_to_player_sec or 0):.2f}s"
-            if len(extras) >= 2
-            else "P--  --"
-        )
+            if state.player_position > 0:
+                self._lbl_player_pos.setText(f"P{state.player_position}  VOCÊ (P{state.player_position}/{state.total_cars})")
+            else:
+                self._lbl_player_pos.setText(f"VOCÊ  ·  {state.session_type.upper()}")
+            self._lbl_player_car.setText(f"{state.car_name.upper()}  ·  INC: {inc}x")
+
+            if state.rival_behind:
+                rb = state.rival_behind
+                pit_s = "  [PIT]" if rb.on_pit_road else ""
+                self._lbl_behind_name.setText(f"P{rb.position}  {rb.driver_name.upper()}{pit_s}")
+                self._lbl_behind_gap.setText(f"+{abs(rb.gap_to_player_sec):.2f}s" if rb.gap_to_player_sec is not None else "--")
+                if my_last and rb.last_lap_time_sec:
+                    diff_b = rb.last_lap_time_sec - my_last  # positivo = abrindo vantagem, negativo = rival chegando
+                    tag_b = f"ABRINDO: +{diff_b:.2f}s/v" if diff_b >= 0 else f"CHEGANDO: {diff_b:.2f}s/v"
+                    self._lbl_behind_sub.setText(f"{tag_b}  ·  MELHOR: {format_lap_time(rb.best_lap_time_sec)}")
+                    self._bar_behind.set_delta(max(-1.0, min(1.0, diff_b / 1.0)))
+                else:
+                    self._lbl_behind_sub.setText(f"MELHOR: {format_lap_time(rb.best_lap_time_sec)}")
+                    self._bar_behind.set_delta(0.0)
+            else:
+                self._lbl_behind_name.setText("SEM CARRO ATRÁS")
+                self._lbl_behind_gap.setText("--")
+                self._lbl_behind_sub.setText("--")
+                self._bar_behind.set_delta(0.0)
+
+            extras = [r for r in state.rivals if r.position > state.player_position + 1][:2]
+            self._lbl_extra_1.setText(
+                f"P{extras[0].position} {extras[0].driver_name.split()[-1].upper()}  +{abs(extras[0].gap_to_player_sec or 0):.2f}s"
+                if len(extras) >= 1
+                else "P--  --"
+            )
+            self._lbl_extra_2.setText(
+                f"P{extras[1].position} {extras[1].driver_name.split()[-1].upper()}  +{abs(extras[1].gap_to_player_sec or 0):.2f}s"
+                if len(extras) >= 2
+                else "P--  --"
+            )
 
         if is_conn:
             self._lbl_fuel_l.setText(f"{state.fuel.level_l:.1f} L")

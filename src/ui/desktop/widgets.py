@@ -434,22 +434,27 @@ class TactileTileButton(QPushButton):
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        enabled = self.isEnabled()
+        if not enabled:
+            p.setOpacity(0.38)
+        hovered = self._hovered and enabled
+        pressed = self._pressed and enabled
         r = QRectF(1.2, 1.2, self.width() - 2.4, self.height() - 2.4)
         compact_horizontal = r.width() > r.height() * 1.65
         s = max(0.85, min(1.8, r.height() / (54.0 if compact_horizontal else 84.0)))
 
         if self._danger:
-            bg_top = QColor("#5d1f28" if self._hovered else "#471820")
-            bg_bot = QColor("#3c131a" if self._hovered else "#2d1016")
-            border_col = QColor("#ff5263" if self._hovered else "#d93b4b")
+            bg_top = QColor("#5d1f28" if hovered else "#471820")
+            bg_bot = QColor("#3c131a" if hovered else "#2d1016")
+            border_col = QColor("#ff5263" if hovered else "#d93b4b")
             fg_col = QColor("#ffd6da")
         else:
-            bg_top = QColor("#293646" if self._hovered else "#1d2531")
-            bg_bot = QColor("#1d2633" if self._hovered else "#161c25")
-            border_col = QColor("#56c8ff" if self._hovered else "#2d394a")
+            bg_top = QColor("#293646" if hovered else "#1d2531")
+            bg_bot = QColor("#1d2633" if hovered else "#161c25")
+            border_col = QColor("#56c8ff" if hovered else "#2d394a")
             fg_col = QColor("#cfe0f2")
 
-        if self._pressed:
+        if pressed:
             bg_top = bg_top.darker(115)
             bg_bot = bg_bot.darker(115)
 
@@ -458,7 +463,7 @@ class TactileTileButton(QPushButton):
         grad.setColorAt(1.0, bg_bot)
 
         p.setBrush(grad)
-        p.setPen(QPen(border_col, 1.5 if (self._danger or self._hovered) else 1.1))
+        p.setPen(QPen(border_col, 1.5 if (self._danger or hovered) else 1.1))
         p.drawRoundedRect(r, 8.0, 8.0)
 
         if compact_horizontal:
@@ -730,8 +735,10 @@ class FuelLineChartWidget(QWidget):
             p.drawText(QRectF(0, y - 7 * s, left - 5, 14 * s), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, str(val))
 
         pts = self._points
+        if not pts:
+            return
         if len(pts) < 2:
-            pts = [pts[0], pts[0]] if pts else [20.0, 18.0]
+            pts = [pts[0], pts[0]]
 
         coords: list[QPointF] = []
         for idx, val in enumerate(pts):

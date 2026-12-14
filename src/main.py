@@ -135,6 +135,7 @@ class RaceEngineerApp:
             energy_threshold=float(voice_cfg.get("energy_threshold", 0.015)),
             language=str(voice_cfg.get("language", "pt-BR")),
             mode=voice_mode,
+            should_listen=lambda: self.latest_state.connected,
         )
         self.ptt = PushToTalkMonitor(
             binding=str(ptt_binding) if ptt_binding else None,
@@ -191,11 +192,15 @@ class RaceEngineerApp:
         self._add_feed("radio", f"RÁDIO · {key}", text)
 
     def _on_voice_command(self, command: str) -> None:
+        if not self.latest_state.connected:
+            return
         print(f"\n[VOZ PILOTO] {command}", flush=True)
         self._add_feed("pilot", "PILOTO (VOZ)", command)
         self.handle_command(command)
 
     def _on_ptt_press(self) -> None:
+        if not self.latest_state.connected:
+            return
         if self.voice is not None and self.voice.is_running:
             self.voice.begin_ptt()
 
@@ -410,6 +415,12 @@ class RaceEngineerApp:
 
         if low == "/status":
             print("\n" + render_plain(state) + "\n")
+            return True
+
+        if not state.connected:
+            msg = "Simulador desconectado. Entre em uma sessão no iRacing para usar o Apex AI."
+            print(f"[STANDBY] {msg}")
+            self._add_feed("pit", "STANDBY", msg)
             return True
 
         if low.startswith("/pit"):

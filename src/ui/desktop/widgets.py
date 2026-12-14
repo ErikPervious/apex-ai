@@ -63,6 +63,10 @@ class HazardBannerWidget(QWidget):
             stripe_fg, stripe_bg = QColor("#29b6f6"), QColor("#15181e")
             fill_col, text_col = QColor("#13334c"), QColor("#7dd3fc")
             sub_bg, sub_fg = QColor("#1d4f73"), QColor("#e0f2fe")
+        elif self._mode == "offline":
+            stripe_fg, stripe_bg = QColor("#334155"), QColor("#121720")
+            fill_col, text_col = QColor("#161e29"), QColor("#cbd5e1")
+            sub_bg, sub_fg = QColor("#243040"), QColor("#94a3b8")
         else:
             stripe_fg, stripe_bg = QColor("#25b864"), QColor("#151c22")
             fill_col, text_col = QColor("#162c22"), QColor("#57f296")
@@ -93,7 +97,7 @@ class HazardBannerWidget(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.drawRoundedRect(inner, 4, 4)
 
-        prefix = "▲  " if self._mode in ("yellow", "red") else "●  "
+        prefix = "▲  " if self._mode in ("yellow", "red") else ("○  " if self._mode == "offline" else "●  ")
         full_main = prefix + self._main_text
         px_main = max(11, int(12 * s))
         font_main = make_font(pixel_size=px_main, weight=QFont.Weight.Bold)
@@ -696,11 +700,12 @@ class FuelLineChartWidget(QWidget):
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumHeight(76)
-        self._points: list[float] = [25.0, 22.2, 19.4, 16.5, 13.8]
+        self._points: list[float] = []
 
     def set_points(self, values: list[float]) -> None:
-        if values:
-            self._points = values[-6:]
+        new_pts = values[-6:] if values else []
+        if new_pts != self._points:
+            self._points = new_pts
             self.update()
 
     def paintEvent(self, _event) -> None:
@@ -770,6 +775,11 @@ class SpeedTraceWidget(QWidget):
     def push_sample(self, speed_kph: float, abs_active: bool) -> None:
         self._samples.append((speed_kph, abs_active))
         self.update()
+
+    def clear(self) -> None:
+        if self._samples:
+            self._samples.clear()
+            self.update()
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)

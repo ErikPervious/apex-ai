@@ -345,6 +345,7 @@ class RaceEngineerApp:
         capture_interval = 1.0 / max(1.0, self.capture_hz)
         rules_interval = 1.0 / max(0.5, self.rules_hz)
         last_rules_eval = 0.0
+        was_connected = False
 
         while not self._stop_event.is_set():
             tick_start = time.monotonic()
@@ -352,22 +353,30 @@ class RaceEngineerApp:
             with self._state_lock:
                 self._latest_state = state
 
-            callout = self.lap_analyzer.record_frame(state)
-            if callout is not None and self.rules.is_rule_enabled("corner_coaching"):
-                self.audio.enqueue_tts(
-                    text=callout.message,
-                    key=f"coach_c{callout.corner_id}_{int(callout.timestamp_sec)}",
-                    priority=AlertPriority.LOW,
-                    cooldown_sec=30.0,
-                    category="coach",
-                )
-                self.add_race_control_event(f"COACH C{callout.corner_id} ({callout.delta_sec:+.1f}s)")
+            if state.connected and not was_connected:
+                was_connected = True
+                self.add_race_control_event(f"SIMULADOR CONECTADO · {state.track_name.upper()}")
+            elif not state.connected and was_connected:
+                was_connected = False
+                self.add_race_control_event("SIMULADOR ENCERRADO · AGUARDANDO PRÓXIMA SESSÃO")
 
-            if (tick_start - last_rules_eval) >= rules_interval:
-                last_rules_eval = tick_start
-                events = self.rules.evaluate(state)
-                for ev in events:
-                    self.add_race_control_event(ev.reason)
+            if state.connected:
+                callout = self.lap_analyzer.record_frame(state)
+                if callout is not None and self.rules.is_rule_enabled("corner_coaching"):
+                    self.audio.enqueue_tts(
+                        text=callout.message,
+                        key=f"coach_c{callout.corner_id}_{int(callout.timestamp_sec)}",
+                        priority=AlertPriority.LOW,
+                        cooldown_sec=30.0,
+                        category="coach",
+                    )
+                    self.add_race_control_event(f"COACH C{callout.corner_id} ({callout.delta_sec:+.1f}s)")
+
+                if (tick_start - last_rules_eval) >= rules_interval:
+                    last_rules_eval = tick_start
+                    events = self.rules.evaluate(state)
+                    for ev in events:
+                        self.add_race_control_event(ev.reason)
 
             elapsed = time.monotonic() - tick_start
             sleep_for = capture_interval - elapsed

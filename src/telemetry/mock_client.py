@@ -378,6 +378,7 @@ class MockTelemetryClient(TelemetryClient):
             timestamp_sec=time.time(),
             source="mock",
             connected=True,
+            is_on_track=True,
             session_type="Race",
             session_environment="mock",
             is_official=False,

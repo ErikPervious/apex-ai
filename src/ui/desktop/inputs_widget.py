@@ -31,6 +31,18 @@ class InputsTelemetryWidget(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumSize(360 if embedded else 500, 88 if embedded else 108)
 
+    def clear(self) -> None:
+        self._samples.clear()
+        self._gear = 0
+        self._speed_kph = 0.0
+        self._rpm = 0.0
+        self._steer_rad = 0.0
+        self._throttle = 0.0
+        self._brake = 0.0
+        self._clutch = 0.0
+        self._abs_active = False
+        self.update()
+
     def push_state(self, state: RaceState) -> None:
         self._throttle = state.inputs.throttle
         self._brake = state.inputs.brake

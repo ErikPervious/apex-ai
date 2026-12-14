@@ -205,6 +205,7 @@ class RaceState:
     timestamp_sec: float = 0.0
     source: str = "disconnected"  # "iracing" | "mock" | "disconnected"
     connected: bool = False
+    is_on_track: bool = False
     session_type: str = "Unknown"
     session_environment: str = "offline"  # "online_official" | "online_unofficial" | "offline" | "mock"
     is_official: bool = False

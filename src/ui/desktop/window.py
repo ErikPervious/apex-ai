@@ -787,7 +787,12 @@ class PitWallWindow(QMainWindow):
         super().closeEvent(event)
 
     def _refresh_embedded_inputs(self) -> None:
-        self._embedded_inputs.push_state(self.app.latest_state)
+        state = self.app.latest_state
+        if state.connected:
+            self._embedded_inputs.push_state(state)
+        elif self._ui_cache.get("inputs_active", True):
+            self._ui_cache["inputs_active"] = False
+            self._embedded_inputs.clear()
 
     def toggle_fullscreen(self) -> None:
         if self.isFullScreen():
@@ -835,39 +840,50 @@ class PitWallWindow(QMainWindow):
         state: RaceState = self.app.latest_state
         stint = RulesEngine.estimate_stint_status(state)
         px = lambda base: max(9, int(round(base * self._scale)))
+        is_conn = state.connected
 
-        env_labels = {
-            "online_official": "ONLINE OFICIAL",
-            "online_unofficial": "ONLINE",
-            "offline": "OFFLINE",
-            "mock": "MOCK DATA",
-        }
-        src_tag = env_labels.get(state.session_environment, "LIVE DATA" if state.source == "iracing" else "MOCK DATA")
-        laps_tot = (
-            state.timing.current_lap + state.session_laps_remain
-            if state.session_laps_remain is not None
-            else state.timing.current_lap
-        )
-        sof_tag = f"  ·  SOF {format_irating_k(state.sof)}" if state.sof > 0 else ""
-        ir_tag = ""
-        if state.player_irating_delta is not None:
-            sign = "+" if state.player_irating_delta >= 0 else ""
-            ir_tag = f" ({sign}{state.player_irating_delta} iR)"
-        self._lbl_top_left.setText(
-            f"APEX AI  ·  {state.session_type.upper()}  ·  "
-            f"VOLTA {state.timing.current_lap}/{max(state.timing.current_lap, laps_tot)}{sof_tag}{ir_tag}  ·  {src_tag}"
-        )
+        if is_conn:
+            self._ui_cache["inputs_active"] = True
+            env_labels = {
+                "online_official": "ONLINE OFICIAL",
+                "online_unofficial": "ONLINE",
+                "offline": "OFFLINE",
+                "mock": "MOCK DATA",
+            }
+            src_tag = env_labels.get(state.session_environment, "LIVE DATA" if state.source == "iracing" else "MOCK DATA")
+            laps_tot = (
+                state.timing.current_lap + state.session_laps_remain
+                if state.session_laps_remain is not None
+                else state.timing.current_lap
+            )
+            sof_tag = f"  ·  SOF {format_irating_k(state.sof)}" if state.sof > 0 else ""
+            ir_tag = ""
+            if state.player_irating_delta is not None:
+                sign = "+" if state.player_irating_delta >= 0 else ""
+                ir_tag = f" ({sign}{state.player_irating_delta} iR)"
+            self._lbl_top_left.setText(
+                f"APEX AI  ·  {state.session_type.upper()}  ·  "
+                f"VOLTA {state.timing.current_lap}/{max(state.timing.current_lap, laps_tot)}{sof_tag}{ir_tag}  ·  {src_tag}"
+            )
 
-        rem_str = "--:--:--"
-        if state.session_time_remain_sec is not None:
-            tot = int(max(0, state.session_time_remain_sec))
-            hh, rem = divmod(tot, 3600)
-            mm, ss = divmod(rem, 60)
-            rem_str = f"{hh:02d}:{mm:02d}:{ss:02d}"
-        self._lbl_top_right.setText(
-            f"TEMPO: {rem_str}  ·  PISTA: {state.weather.track_temp_c:.1f}°C  ·  "
-            f"AR: {state.weather.air_temp_c:.1f}°C  ·  CHUVA: {state.weather.precipitation_pct:.0f}%"
-        )
+            rem_str = "--:--:--"
+            if state.session_time_remain_sec is not None:
+                tot = int(max(0, state.session_time_remain_sec))
+                hh, rem = divmod(tot, 3600)
+                mm, ss = divmod(rem, 60)
+                rem_str = f"{hh:02d}:{mm:02d}:{ss:02d}"
+            self._lbl_top_right.setText(
+                f"TEMPO: {rem_str}  ·  PISTA: {state.weather.track_temp_c:.1f}°C  ·  "
+                f"AR: {state.weather.air_temp_c:.1f}°C  ·  CHUVA: {state.weather.precipitation_pct:.0f}%"
+            )
+        else:
+            self._lbl_top_left.setText("APEX AI  ·  SIMULADOR DESCONECTADO  ·  AGUARDANDO IRACING")
+            self._lbl_top_right.setText("FORA DO JOGO  ·  MONITORANDO SDK...")
+            if self._fuel_samples:
+                self._fuel_samples.clear()
+                self._last_lap_for_fuel = -1
+                self._fuel_chart.set_points([])
+            self._speed_trace.clear()
 
         mic_on = bool(self.app.voice and self.app.voice.is_running)
         if self._ui_cache.get("mic_on") != mic_on:
@@ -887,7 +903,19 @@ class PitWallWindow(QMainWindow):
             else f"PISTA: {state.track_name.upper()}"
         )
         crit_fuel = laps_rem is not None and laps_rem <= self.app.rules.config.low_fuel_laps_critical
-        if state.rejoin_active:
+        if not is_conn:
+            self._banner.set_banner(
+                "offline",
+                "SIMULADOR DESCONECTADO · FORA DO JOGO",
+                "AGUARDANDO SESSÃO NO IRACING (CORRIDA, TREINO OU TEST DRIVE)",
+            )
+        elif not state.is_on_track:
+            self._banner.set_banner(
+                "blue",
+                f"NO SIMULADOR (GARAGEM / REPLAY) · {state.track_name.upper()}",
+                "CLIQUE EM DRIVE / RACE PARA IR À PISTA",
+            )
+        elif state.rejoin_active:
             g_str = f"{state.rejoin_gap_sec:.1f}s" if state.rejoin_gap_sec is not None else "LIVRE"
             if state.rejoin_status == "hold":
                 self._banner.set_banner("red", f"REJOIN HOLD · TRÁFEGO EM {g_str} · SEGURE FORA!", pit_win)
@@ -912,51 +940,61 @@ class PitWallWindow(QMainWindow):
 
         inc = state.incidents.my_incident_count
         diag = state.diagnostics
-        has_meatball = "repair" in flags
-        has_crit = has_meatball or diag.pit_repair_left_sec > 0 or bool(set(diag.engine_warning_labels) & {"temp_agua_alta", "pressao_oleo", "motor_apagado", "temp_oleo_alta"})
-        has_warn = diag.pit_opt_repair_left_sec > 0 or (state.incidents.incident_limit is not None and inc >= state.incidents.incident_limit - 3)
-        self._car_diag.set_status(2 if has_crit else (1 if has_warn else 0), state.incidents.brake_abs_active)
-
-        if diag.pit_repair_left_sec > 0:
-            self._d_rep_req.set_data(f"{diag.pit_repair_left_sec:.0f}s (BOX!)", 100, "#e03c4a")
-        elif has_meatball:
-            self._d_rep_req.set_data("MEATBALL (BOX!)", 100, "#e03c4a")
+        if not is_conn:
+            self._car_diag.set_status(0, False)
+            self._d_rep_req.set_data("AGUARDANDO", 0, "#64748b")
+            self._d_rep_opt.set_data("--", 0, "#64748b")
+            self._d_water.set_data("--°C", 0, "#64748b")
+            self._d_oil.set_data("--°C", 0, "#64748b")
+            self._d_gear.set_data("-- · 0 km/h", 0, "#64748b")
+            self._d_rpm.set_data("0 RPM", 0, "#64748b")
+            self._d_abs.set_data("--", 0, "#64748b")
         else:
-            self._d_rep_req.set_data("OK (0s)", 100, "#2fd675")
+            has_meatball = "repair" in flags
+            has_crit = has_meatball or diag.pit_repair_left_sec > 0 or bool(set(diag.engine_warning_labels) & {"temp_agua_alta", "pressao_oleo", "motor_apagado", "temp_oleo_alta"})
+            has_warn = diag.pit_opt_repair_left_sec > 0 or (state.incidents.incident_limit is not None and inc >= state.incidents.incident_limit - 3)
+            self._car_diag.set_status(2 if has_crit else (1 if has_warn else 0), state.incidents.brake_abs_active)
 
-        if diag.pit_opt_repair_left_sec > 0:
-            self._d_rep_opt.set_data(f"{diag.pit_opt_repair_left_sec:.0f}s", min(100, diag.pit_opt_repair_left_sec * 2), "#f5b82e")
-        else:
-            self._d_rep_opt.set_data("OK (0s)", 100, "#2fd675")
+            if diag.pit_repair_left_sec > 0:
+                self._d_rep_req.set_data(f"{diag.pit_repair_left_sec:.0f}s (BOX!)", 100, "#e03c4a")
+            elif has_meatball:
+                self._d_rep_req.set_data("MEATBALL (BOX!)", 100, "#e03c4a")
+            else:
+                self._d_rep_req.set_data("OK (0s)", 100, "#2fd675")
 
-        if diag.water_temp_c is not None:
-            wt = diag.water_temp_c
-            w_col = "#e03c4a" if wt >= 112 else ("#f5b82e" if wt >= 102 else "#2fd675")
-            self._d_water.set_data(f"{wt:.1f}°C", min(100.0, (wt / 120.0) * 100.0), w_col)
-        else:
-            self._d_water.set_data("--°C", 0, "#8493a6")
+            if diag.pit_opt_repair_left_sec > 0:
+                self._d_rep_opt.set_data(f"{diag.pit_opt_repair_left_sec:.0f}s", min(100, diag.pit_opt_repair_left_sec * 2), "#f5b82e")
+            else:
+                self._d_rep_opt.set_data("OK (0s)", 100, "#2fd675")
 
-        if diag.oil_temp_c is not None:
-            ot = diag.oil_temp_c
-            o_col = "#e03c4a" if ot >= 125 else ("#f5b82e" if ot >= 112 else "#2fd675")
-            self._d_oil.set_data(f"{ot:.1f}°C", min(100.0, (ot / 135.0) * 100.0), o_col)
-        else:
-            self._d_oil.set_data("--°C", 0, "#8493a6")
+            if diag.water_temp_c is not None:
+                wt = diag.water_temp_c
+                w_col = "#e03c4a" if wt >= 112 else ("#f5b82e" if wt >= 102 else "#2fd675")
+                self._d_water.set_data(f"{wt:.1f}°C", min(100.0, (wt / 120.0) * 100.0), w_col)
+            else:
+                self._d_water.set_data("--°C", 0, "#8493a6")
 
-        gear_txt = f"M{state.gear}" if state.gear > 0 else ("R" if state.gear == -1 else "N")
-        self._d_gear.set_data(f"{gear_txt} · {int(state.speed_kph)} km/h", min(100, (state.speed_kph / 280.0) * 100), "#2fd675")
+            if diag.oil_temp_c is not None:
+                ot = diag.oil_temp_c
+                o_col = "#e03c4a" if ot >= 125 else ("#f5b82e" if ot >= 112 else "#2fd675")
+                self._d_oil.set_data(f"{ot:.1f}°C", min(100.0, (ot / 135.0) * 100.0), o_col)
+            else:
+                self._d_oil.set_data("--°C", 0, "#8493a6")
 
-        rpm_pct = min(100.0, max(0.0, (state.rpm / 8500.0) * 100.0))
-        if diag.engine_warning_labels:
-            self._d_rpm.set_data(f"{int(state.rpm)} · ALERTA", rpm_pct, "#e03c4a")
-        else:
-            self._d_rpm.set_data(f"{int(state.rpm)} RPM", rpm_pct, "#f5b82e" if rpm_pct < 88 else "#e03c4a")
+            gear_txt = f"M{state.gear}" if state.gear > 0 else ("R" if state.gear == -1 else "N")
+            self._d_gear.set_data(f"{gear_txt} · {int(state.speed_kph)} km/h", min(100, (state.speed_kph / 280.0) * 100), "#2fd675")
 
-        bias_txt = f"{diag.brake_bias_pct:.1f}%" if diag.brake_bias_pct is not None else "SEM AJUSTE"
-        if state.incidents.brake_abs_active:
-            self._d_abs.set_data(f"{bias_txt} · ABS ATIVO!", 100, "#e03c4a")
-        else:
-            self._d_abs.set_data(f"{bias_txt} · ESTÁVEL", diag.brake_bias_pct or 50.0, "#f07c3e")
+            rpm_pct = min(100.0, max(0.0, (state.rpm / 8500.0) * 100.0))
+            if diag.engine_warning_labels:
+                self._d_rpm.set_data(f"{int(state.rpm)} · ALERTA", rpm_pct, "#e03c4a")
+            else:
+                self._d_rpm.set_data(f"{int(state.rpm)} RPM", rpm_pct, "#f5b82e" if rpm_pct < 88 else "#e03c4a")
+
+            bias_txt = f"{diag.brake_bias_pct:.1f}%" if diag.brake_bias_pct is not None else "SEM AJUSTE"
+            if state.incidents.brake_abs_active:
+                self._d_abs.set_data(f"{bias_txt} · ABS ATIVO!", 100, "#e03c4a")
+            else:
+                self._d_abs.set_data(f"{bias_txt} · ESTÁVEL", diag.brake_bias_pct or 50.0, "#f07c3e")
 
         t = state.tires
         self._tire_fl.set_tire(t.fl.last_pit_temp_c, t.fl.cold_pressure_bar, t.fl.last_pit_wear_pct, t.compound_label, stint.stint_laps)
@@ -982,10 +1020,15 @@ class PitWallWindow(QMainWindow):
             sign = "+" if is_pos else ""
             self._lbl_delta.setText(f"{sign}{delta:.3f}s")
 
-        self._s1_lbl[1].setText(f"{int(state.speed_kph)} km/h")
-        self._s2_lbl[1].setText(f"{state.timing.lap_dist_pct * 100:.1f}%")
-        self._s3_lbl[1].setText(f"{stint.stint_laps}v ({stint.wear_level})")
-        self._speed_trace.push_sample(state.speed_kph, state.incidents.brake_abs_active)
+        if is_conn:
+            self._s1_lbl[1].setText(f"{int(state.speed_kph)} km/h")
+            self._s2_lbl[1].setText(f"{state.timing.lap_dist_pct * 100:.1f}%")
+            self._s3_lbl[1].setText(f"{stint.stint_laps}v ({stint.wear_level})")
+            self._speed_trace.push_sample(state.speed_kph, state.incidents.brake_abs_active)
+        else:
+            self._s1_lbl[1].setText("-- km/h")
+            self._s2_lbl[1].setText("--%")
+            self._s3_lbl[1].setText("--")
 
         voice = self.app.voice
         speaking = self.app.audio.is_speaking
@@ -1083,25 +1126,34 @@ class PitWallWindow(QMainWindow):
             else "P--  --"
         )
 
-        self._lbl_fuel_l.setText(f"{state.fuel.level_l:.1f} L")
-        self._lbl_fuel_laps.setText(f"{laps_rem:.1f} VOLTAS" if laps_rem is not None else "-- VOLTAS")
-        self._lbl_fuel_avg.setText(f"{state.fuel.avg_per_lap_l:.2f} L/V" if state.fuel.avg_per_lap_l else "-- L/V")
+        if is_conn:
+            self._lbl_fuel_l.setText(f"{state.fuel.level_l:.1f} L")
+            self._lbl_fuel_laps.setText(f"{laps_rem:.1f} VOLTAS" if laps_rem is not None else "-- VOLTAS")
+            self._lbl_fuel_avg.setText(f"{state.fuel.avg_per_lap_l:.2f} L/V" if state.fuel.avg_per_lap_l else "-- L/V")
 
-        if laps_rem is not None and state.session_laps_remain is not None:
-            margin = laps_rem - state.session_laps_remain
-            m_sign = "+" if margin >= 0 else ""
-            m_col = "#2fd675" if margin >= 0.5 else ("#f5b82e" if margin >= -1.0 else "#e03c4a")
-            self._lbl_fuel_margin.setText(f"{m_sign}{margin:.1f} VOLTAS")
-            if self._ui_cache.get("fuel_m_col") != m_col:
-                self._ui_cache["fuel_m_col"] = m_col
-                self._lbl_fuel_margin.setStyleSheet(f"color: {m_col}; font-size: {px(13.5)}px; font-weight: 800;")
+            if laps_rem is not None and state.session_laps_remain is not None:
+                margin = laps_rem - state.session_laps_remain
+                m_sign = "+" if margin >= 0 else ""
+                m_col = "#2fd675" if margin >= 0.5 else ("#f5b82e" if margin >= -1.0 else "#e03c4a")
+                self._lbl_fuel_margin.setText(f"{m_sign}{margin:.1f} VOLTAS")
+                if self._ui_cache.get("fuel_m_col") != m_col:
+                    self._ui_cache["fuel_m_col"] = m_col
+                    self._lbl_fuel_margin.setStyleSheet(f"color: {m_col}; font-size: {px(13.5)}px; font-weight: 800;")
+            else:
+                self._lbl_fuel_margin.setText("PLANO A")
+
+            if not self._fuel_samples or abs(self._fuel_samples[-1] - state.fuel.level_l) >= 0.4 or state.timing.current_lap != self._last_lap_for_fuel:
+                self._last_lap_for_fuel = state.timing.current_lap
+                self._fuel_samples.append(round(state.fuel.level_l, 2))
+                self._fuel_chart.set_points(list(self._fuel_samples))
         else:
-            self._lbl_fuel_margin.setText("PLANO A")
-
-        if not self._fuel_samples or abs(self._fuel_samples[-1] - state.fuel.level_l) >= 0.4 or state.timing.current_lap != self._last_lap_for_fuel:
-            self._last_lap_for_fuel = state.timing.current_lap
-            self._fuel_samples.append(round(state.fuel.level_l, 2))
-            self._fuel_chart.set_points(list(self._fuel_samples))
+            self._lbl_fuel_l.setText("-- L")
+            self._lbl_fuel_laps.setText("-- VOLTAS")
+            self._lbl_fuel_avg.setText("-- L/V")
+            self._lbl_fuel_margin.setText("AGUARDANDO")
+            if self._ui_cache.get("fuel_m_col") != "#64748b":
+                self._ui_cache["fuel_m_col"] = "#64748b"
+                self._lbl_fuel_margin.setStyleSheet(f"color: #64748b; font-size: {px(13.5)}px; font-weight: 800;")
 
         rc_events = self.app.get_race_control_log()[-5:]
         rc_sig = tuple((e["time"], e["text"]) for e in rc_events)

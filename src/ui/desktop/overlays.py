@@ -182,9 +182,29 @@ class OverlayManager:
         if self._on_position_changed is not None:
             self._on_position_changed(oid, x, y)
 
+    def _should_show_overlay(self, oid: str, state: RaceState) -> bool:
+        if not self._enabled.get(oid, False):
+            return False
+        if not self._locked:
+            return True
+        if not state.connected:
+            return False
+        if oid in ("inputs", "spotter_rejoin") and not state.is_on_track:
+            return False
+        return True
+
+    def _sync_visibility(self, state: RaceState) -> None:
+        for oid, win in self.windows.items():
+            want = self._should_show_overlay(oid, state)
+            if want and not win.isVisible():
+                win.show()
+            elif not want and win.isVisible():
+                win.hide()
+
     def apply_config(self, cfg: dict[str, Any]) -> None:
         self._config = self._merge_config(cfg)
         self._locked = bool(self._config.get("locked", True))
+        state = self._get_state()
         for oid, win in self.windows.items():
             ocfg = self._config[oid]
             w = int(ocfg.get("w") or DEFAULT_OVERLAY_CONFIG[oid]["w"])
@@ -195,28 +215,22 @@ class OverlayManager:
                 x, y = self._default_position(oid, w, h)
             win.move(int(x), int(y))
             win.set_locked(self._locked)
-            en = bool(ocfg.get("enabled", False))
-            self._enabled[oid] = en
-            if en:
-                win.show()
-            else:
-                win.hide()
+            self._enabled[oid] = bool(ocfg.get("enabled", False))
+        self._sync_visibility(state)
 
     def set_locked(self, locked: bool) -> None:
         self._locked = locked
         self._config["locked"] = locked
         for win in self.windows.values():
             win.set_locked(locked)
+        self._sync_visibility(self._get_state())
 
     def set_overlay_enabled(self, oid: str, enabled: bool) -> None:
         if oid not in self.windows:
             return
         self._enabled[oid] = enabled
         self._config[oid]["enabled"] = enabled
-        if enabled:
-            self.windows[oid].show()
-        else:
-            self.windows[oid].hide()
+        self._sync_visibility(self._get_state())
 
     def reset_positions(self) -> dict[str, Any]:
         for oid, win in self.windows.items():
@@ -244,18 +258,29 @@ class OverlayManager:
         if not (self._enabled.get("inputs") or self._enabled.get("spotter_rejoin")):
             return
         state = self._get_state()
-        if self._enabled.get("inputs"):
-            self.inputs_widget.push_state(state)
-        if self._enabled.get("spotter_rejoin"):
+        for oid in ("inputs", "spotter_rejoin"):
+            win = self.windows[oid]
+            want = self._should_show_overlay(oid, state)
+            if want and not win.isVisible():
+                win.show()
+            elif not want and win.isVisible():
+                win.hide()
+                if oid == "inputs":
+                    self.inputs_widget.clear()
+        if self._enabled.get("inputs") and self.windows["inputs"].isVisible():
+            if state.connected:
+                self.inputs_widget.push_state(state)
+            else:
+                self.inputs_widget.clear()
+        if self._enabled.get("spotter_rejoin") and self.windows["spotter_rejoin"].isVisible():
             self.spotter_widget.set_state(state)
 
     def _tick_slow(self) -> None:
-        if not (self._enabled.get("standings") or self._enabled.get("relative")):
-            return
         state = self._get_state()
-        if self._enabled.get("standings"):
+        self._sync_visibility(state)
+        if self._enabled.get("standings") and self.windows["standings"].isVisible():
             self.standings_widget.set_state(state)
-        if self._enabled.get("relative"):
+        if self._enabled.get("relative") and self.windows["relative"].isVisible():
             self.relative_widget.set_state(state)
 
     def close_all(self) -> None:

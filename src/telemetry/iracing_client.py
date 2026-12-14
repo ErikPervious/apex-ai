@@ -53,6 +53,9 @@ class IRacingClient(TelemetryClient):
         self._ir: Any = irsdk.IRSDK() if irsdk is not None else None
         self._connected: bool = False
         self._last_connect_attempt: float = 0.0
+        self._last_session_tick: int | None = None
+        self._last_tick_change_at: float = 0.0
+        self._stale_tick_timeout_sec: float = 2.0
 
         self._last_session_info_update: int = -1
         self._drivers_by_idx: dict[int, dict[str, Any]] = {}
@@ -106,18 +109,33 @@ class IRacingClient(TelemetryClient):
             self._connected = True
             return True
 
+        # Fecha mapeamento antigo antes de tentar nova conexao para evitar leitura stale
+        if self._ir.is_initialized:
+            self._ir.shutdown()
+
         if self._ir.startup() and self._ir.is_initialized and self._ir.is_connected:
             self._connected = True
+            self._last_session_tick = None
+            self._last_tick_change_at = now
             self._reset_session_tracking()
             return True
 
         self._connected = False
         return False
 
-    def disconnect(self) -> None:
+    def _mark_disconnected(self) -> None:
         if self._ir is not None and self._ir.is_initialized:
-            self._ir.shutdown()
+            try:
+                self._ir.shutdown()
+            except Exception:
+                pass
         self._connected = False
+        self._last_session_tick = None
+        self._last_tick_change_at = 0.0
+        self._reset_session_tracking()
+
+    def disconnect(self) -> None:
+        self._mark_disconnected()
 
     def _reset_session_tracking(self) -> None:
         self._last_session_info_update = -1
@@ -529,15 +547,29 @@ class IRacingClient(TelemetryClient):
 
     def read_state(self) -> RaceState:
         if not self.is_connected:
+            if self._connected or (self._ir is not None and self._ir.is_initialized):
+                self._mark_disconnected()
             if not self.connect():
-                return RaceState(timestamp_sec=time.time(), source="iracing", connected=False)
+                return RaceState(timestamp_sec=time.time(), source="iracing", connected=False, is_on_track=False)
 
         assert self._ir is not None
         self._ir.freeze_var_buffer_latest()
 
         if not (self._ir.is_initialized and self._ir.is_connected):
-            self._connected = False
-            return RaceState(timestamp_sec=time.time(), source="iracing", connected=False)
+            self._mark_disconnected()
+            return RaceState(timestamp_sec=time.time(), source="iracing", connected=False, is_on_track=False)
+
+        # Heartbeat via SessionTick (avanca a 60 Hz com o simulador aberto; congela ao fechar o executavel)
+        now_mono = time.monotonic()
+        raw_tick = self._get("SessionTick")
+        if isinstance(raw_tick, (int, float)):
+            tick_val = int(raw_tick)
+            if self._last_session_tick is None or tick_val != self._last_session_tick:
+                self._last_session_tick = tick_val
+                self._last_tick_change_at = now_mono
+            elif (now_mono - self._last_tick_change_at) >= self._stale_tick_timeout_sec:
+                self._mark_disconnected()
+                return RaceState(timestamp_sec=time.time(), source="iracing", connected=False, is_on_track=False)
 
         self._refresh_session_yaml_if_needed()
 
@@ -671,6 +703,7 @@ class IRacingClient(TelemetryClient):
             timestamp_sec=time.time(),
             source="iracing",
             connected=True,
+            is_on_track=bool(self._get("IsOnTrack", False)) or bool(self._get("IsOnTrackCar", False)),
             session_type=self._session_type,
             session_environment=self._session_environment,
             is_official=self._is_official,

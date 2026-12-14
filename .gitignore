@@ -14,5 +14,6 @@ cache/audio/*.wav
 cache/telemetry/
 cache/mock_sessions/
 data/sessions/
+exports/
 .vscode/
 .idea/

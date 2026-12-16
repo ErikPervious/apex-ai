@@ -57,6 +57,7 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
 │   ├── actions/            # PitController (BroadcastMsg) e CommandRouter (pt-BR)
 │   ├── ai/                 # RaceStrategist (Gemini + fallback local)
 │   ├── audio/              # AudioPlayer (fila com prioridade), Edge/Gemini TTS, rádio FX e wake word
+│   ├── diagnostics/        # Captura global de erros e abertura automática de Issue no GitHub
 │   ├── input/              # Push-to-Talk (volante/teclado, botão único ou combo) e atalhos opcionais
 │   ├── obs/                # Micro-servidor local (127.0.0.1:4747) para OBS Browser Source
 │   ├── rules/              # Motor determinístico de alertas e Rejoin por voz

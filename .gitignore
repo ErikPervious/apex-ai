@@ -10,6 +10,7 @@ dist/
 build/
 *.egg-info/
 *.log
+logs/
 cache/audio/*.wav
 cache/telemetry/
 cache/mock_sessions/

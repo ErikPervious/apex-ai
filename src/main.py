@@ -18,6 +18,7 @@ from src.audio.alerts import AlertPriority
 from src.audio.player import AudioPlayer
 from src.audio.tts_client import EdgeTTSClient, create_tts_client
 from src.audio.voice_listener import WakeWordVoiceListener
+from src.diagnostics.crash_reporter import GlobalCrashManager
 from src.input.hotkeys import HotkeyManager
 from src.input.ptt import PushToTalkMonitor
 from src.obs.overlay_server import OBSOverlayServer
@@ -263,6 +264,9 @@ class RaceEngineerApp:
                 "running": self.obs_server.is_running,
                 "port": self.obs_server.port,
             },
+            "ui": {
+                "show_discord_card": bool((self.settings.get("ui") or {}).get("show_discord_card", True)),
+            },
         }
 
     def apply_settings_update(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -342,6 +346,12 @@ class RaceEngineerApp:
             obs_cfg = self.settings.setdefault("obs", {})
             obs_cfg["enabled"] = self._obs_enabled
             obs_cfg["port"] = self.obs_server.port
+
+        ui_patch = patch.get("ui")
+        if isinstance(ui_patch, dict):
+            ui_cfg = self.settings.setdefault("ui", {})
+            if "show_discord_card" in ui_patch:
+                ui_cfg["show_discord_card"] = bool(ui_patch["show_discord_card"])
 
         try:
             with self.config_path.open("w", encoding="utf-8") as fh:
@@ -588,6 +598,20 @@ class RaceEngineerApp:
         self.add_race_control_event(msg)
 
 
+def _show_fatal_crash_dialog(report) -> None:
+    try:
+        from PySide6.QtWidgets import QApplication
+        from src.ui.desktop.assets import load_app_fonts
+        from src.ui.desktop.dialogs import CrashReportDialog
+
+        qt_app = QApplication.instance() or QApplication([])
+        load_app_fonts()
+        dlg = CrashReportDialog(report)
+        dlg.exec()
+    except Exception:
+        pass
+
+
 def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="Engenheiro de Corrida Hibrido para iRacing (App Desktop Nativo)")
@@ -599,38 +623,43 @@ def main() -> None:
     parser.add_argument("--ask", type=str, default=None, help="Executa uma pergunta/comando unico e encerra")
     args = parser.parse_args()
 
-    settings = load_settings(args.config)
     one_shot = bool(args.ask)
-    app = RaceEngineerApp(
-        settings=settings,
-        config_path=args.config,
-        mode=args.mode,
-        dry_run_audio=args.dry_run_audio,
-        enable_voice=False if (one_shot or args.no_voice) else None,
-    )
+    crash_manager = GlobalCrashManager(mode=args.mode or "auto")
+    crash_manager.install()
+    app: RaceEngineerApp | None = None
 
-    if not one_shot and not args.no_ui:
-        try:
-            from src.ui.desktop.window import run_desktop_app
-        except ModuleNotFoundError as exc:
-            print(
-                f"[ERRO] Dependencia nao encontrada ({exc}).\n"
-                "Use o Python do ambiente virtual: .\\.venv\\Scripts\\python.exe -m src.main --mode auto\n"
-                "Ou abra clicando duas vezes em abrir_engenheiro.bat"
+    try:
+        settings = load_settings(args.config)
+        app = RaceEngineerApp(
+            settings=settings,
+            config_path=args.config,
+            mode=args.mode,
+            dry_run_audio=args.dry_run_audio,
+            enable_voice=False if (one_shot or args.no_voice) else None,
+        )
+
+        if not one_shot and not args.no_ui:
+            try:
+                from src.ui.desktop.window import run_desktop_app
+            except ModuleNotFoundError as exc:
+                print(
+                    f"[ERRO] Dependencia nao encontrada ({exc}).\n"
+                    "Use o Python do ambiente virtual: .\\.venv\\Scripts\\python.exe -m src.main --mode auto\n"
+                    "Ou abra clicando duas vezes em abrir_engenheiro.bat"
+                )
+                return
+
+            print("Abrindo Painel Secundario do Engenheiro (App Desktop Nativo)...", flush=True)
+            run_desktop_app(
+                app,
+                on_ready=lambda: app.start(enable_hotkeys=True),
+                crash_manager=crash_manager,
             )
             return
 
-        print("Abrindo Painel Secundario do Engenheiro (App Desktop Nativo)...", flush=True)
-        try:
-            run_desktop_app(app, on_ready=lambda: app.start(enable_hotkeys=True))
-        finally:
-            app.stop()
-        return
+        app.start(enable_hotkeys=not one_shot)
+        time.sleep(0.25)
 
-    app.start(enable_hotkeys=not one_shot)
-    time.sleep(0.25)
-
-    try:
         if args.ask:
             app.handle_command(args.ask)
             app.audio.wait_until_idle(timeout=20.0)
@@ -655,8 +684,14 @@ def main() -> None:
                 break
     except KeyboardInterrupt:
         pass
+    except Exception as exc:
+        report = crash_manager.handle_exception(type(exc), exc, exc.__traceback__, context="main")
+        if report is not None and not args.no_ui and not one_shot:
+            _show_fatal_crash_dialog(report)
     finally:
-        app.stop()
+        crash_manager.uninstall()
+        if app is not None:
+            app.stop()
 
 
 if __name__ == "__main__":

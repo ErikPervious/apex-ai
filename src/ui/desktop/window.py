@@ -24,12 +24,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.diagnostics.crash_reporter import CrashReport, GlobalCrashManager
 from src.input.ptt import format_ptt_binding
 from src.rules.engine import RulesEngine
 from src.telemetry.irating_calc import format_irating_k
 from src.telemetry.state import RaceState, format_lap_time
 from src.ui.desktop.assets import FONT_FAMILY, load_app_fonts
 from src.ui.desktop.bo2_widgets import Bo2InputsWidget, Bo2RelativeWidget, Bo2StandingsWidget
+from src.ui.desktop.dialogs import CrashReportDialog, DiscordWelcomeDialog
 from src.ui.desktop.overlays import OverlayManager
 from src.ui.desktop.settings_dialog import SettingsDialog
 from src.ui.desktop.widgets import (
@@ -93,11 +95,21 @@ class PitWallWindow(QMainWindow):
     """Aplicativo Desktop Nativo (PySide6) responsivo de 1366x768 ate 2560x1600 / 4K."""
 
     _overlays_updated_signal = Signal(dict)
+    _crash_report_signal = Signal(object)
 
-    def __init__(self, app: RaceEngineerApp) -> None:
+    def __init__(
+        self,
+        app: RaceEngineerApp,
+        crash_manager: GlobalCrashManager | None = None,
+    ) -> None:
         super().__init__()
         self._overlays_updated_signal.connect(self._apply_overlays_on_ui_thread)
+        self._crash_report_signal.connect(self._show_crash_dialog_on_ui_thread)
         self.app = app
+        self._crash_manager = crash_manager
+        self._showing_crash_dialog = False
+        if self._crash_manager is not None:
+            self._crash_manager.set_ui_handler(self._on_crash_report)
         fam = load_app_fonts()
         qt_inst = QApplication.instance()
         if qt_inst is not None:
@@ -154,6 +166,9 @@ class PitWallWindow(QMainWindow):
         self._fast_inputs_timer = QTimer(self)
         self._fast_inputs_timer.timeout.connect(self._refresh_embedded_inputs)
         self._fast_inputs_timer.start(33)
+
+        if bool((self.app.get_public_settings().get("ui") or {}).get("show_discord_card", True)):
+            QTimer.singleShot(350, self._maybe_show_discord_welcome)
 
     def _make_panel(self, title: str) -> tuple[QFrame, QVBoxLayout]:
         frame = QFrame()
@@ -794,9 +809,32 @@ class PitWallWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._timer.stop()
         self._fast_inputs_timer.stop()
+        if self._crash_manager is not None:
+            self._crash_manager.set_ui_handler(None)
         self.app.unregister_overlay_callback(self._on_overlays_config_updated)
         self.overlays.close_all()
         super().closeEvent(event)
+
+    def _on_crash_report(self, report: CrashReport) -> None:
+        self._crash_report_signal.emit(report)
+
+    def _show_crash_dialog_on_ui_thread(self, report: object) -> None:
+        if not isinstance(report, CrashReport) or self._showing_crash_dialog:
+            return
+        self._showing_crash_dialog = True
+        try:
+            dlg = CrashReportDialog(report, parent=self)
+            dlg.exec()
+        finally:
+            self._showing_crash_dialog = False
+
+    def _maybe_show_discord_welcome(self) -> None:
+        if not self.isVisible():
+            return
+        dlg = DiscordWelcomeDialog(parent=self)
+        dlg.exec()
+        if dlg.dont_show_again:
+            self.app.apply_settings_update({"ui": {"show_discord_card": False}, "_silent": True})
 
     def _refresh_embedded_inputs(self) -> None:
         state = self.app.latest_state
@@ -1230,18 +1268,24 @@ class PitWallWindow(QMainWindow):
                     lbl.setStyleSheet(f"color: #5b6778; font-size: {px(10)}px; font-weight: 600; border: none; background: transparent;")
 
 
-def run_desktop_app(app: RaceEngineerApp, on_ready=None) -> int:
+def run_desktop_app(
+    app: RaceEngineerApp,
+    on_ready=None,
+    crash_manager: GlobalCrashManager | None = None,
+) -> int:
     """Inicia a janela nativa PySide6 (inicializa Qt6/COM STA antes das threads de audio/telemetria)."""
     qt_app = QApplication.instance() or QApplication(sys.argv)
     fam = load_app_fonts()
     qt_app.setFont(QFont(fam, 9))
     if on_ready is not None:
         on_ready()
-    win = PitWallWindow(app)
+    win = PitWallWindow(app, crash_manager=crash_manager)
     win.show()
     win.raise_()
     win.activateWindow()
     try:
         return qt_app.exec()
     finally:
+        if crash_manager is not None:
+            crash_manager.set_ui_handler(None)
         app.stop()

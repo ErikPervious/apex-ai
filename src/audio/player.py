@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+import io
 import itertools
 import logging
 from pathlib import Path
@@ -20,6 +21,11 @@ try:
     import sounddevice as sd
 except ImportError:  # pragma: no cover
     sd = None
+
+try:
+    import winsound
+except ImportError:  # pragma: no cover
+    winsound = None
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +117,11 @@ class AudioPlayer:
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop_event.set()
+        if winsound is not None and not self.dry_run:
+            try:
+                winsound.PlaySound(None, 0)
+            except Exception:
+                pass
         self._queue.put(
             _QueuedAudio(
                 priority=-999,
@@ -315,8 +326,8 @@ class AudioPlayer:
             time.sleep(0.05)
             return
 
-        if sd is None:
-            raise RuntimeError("Pacote 'sounddevice' nao instalado.")
+        if sd is None and winsound is None:
+            raise RuntimeError("Nenhum backend de audio disponivel.")
 
         if item.kind == "wav" and item.wav_path is not None:
             self._play_wav_file(item.wav_path)
@@ -370,32 +381,74 @@ class AudioPlayer:
                 dev_info = sd.query_devices(device, kind="output")
                 return int(dev_info.get("default_samplerate", 48000))
 
-    def _write_blocking(self, audio: np.ndarray, sample_rate: int, channels: int, device: int | str | None) -> None:
-        """Reproduz PCM via OutputStream bloqueante (sem callback CFFI em thread nativa do PortAudio)."""
+    def _play_winsound(self, audio: np.ndarray, sample_rate: int, channels: int) -> None:
+        """Reproduz WAV em memoria via WinMM nativo (segue o dispositivo padrao do Windows sem conflitar com PortAudio)."""
+        assert winsound is not None
+        if audio.size == 0 or self._stop_event.is_set():
+            return
+        pcm = np.ascontiguousarray(audio, dtype=np.int16)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(channels)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(pcm.tobytes())
+        winsound.PlaySound(buf.getvalue(), winsound.SND_MEMORY)
+
+    @staticmethod
+    def _is_directsound_device(device: int | str | None) -> bool:
+        if sd is None:
+            return False
+        try:
+            with PORTAUDIO_LOCK:
+                info = sd.query_devices(device, kind="output")
+                ha = sd.query_hostapis(info["hostapi"])
+            return "directsound" in str(ha.get("name", "")).lower()
+        except Exception:
+            return False
+
+    def _play_portaudio(self, audio: np.ndarray, sample_rate: int, channels: int, device: int | str | None) -> None:
+        """Reproduz PCM em dispositivo especifico via PortAudio (MME/WASAPI bloqueante ou DirectSound serializado)."""
         assert sd is not None
         if audio.size == 0 or self._stop_event.is_set():
             return
-        frames = np.ascontiguousarray(audio.reshape(-1, channels), dtype=np.int16)
+        out_rate = self._resolve_playback_rate(device, sample_rate, channels=channels)
+        resampled = self._resample_int16(audio, sample_rate, out_rate)
+        if self._is_directsound_device(device):
+            # PortAudio DirectSound nao bloqueia corretamente em Pa_WriteStream; usa play() serializado.
+            sd.play(resampled, samplerate=out_rate, device=device, blocking=True)
+            return
+
+        frames = np.ascontiguousarray(resampled.reshape(-1, channels), dtype=np.int16)
         with PORTAUDIO_LOCK:
             stream = sd.OutputStream(
-                samplerate=sample_rate,
+                samplerate=out_rate,
                 channels=channels,
                 dtype="int16",
                 device=device,
+                blocksize=1024,
             )
             stream.start()
         try:
-            chunk_frames = 4096
-            for start in range(0, len(frames), chunk_frames):
+            for start in range(0, len(frames), 1024):
                 if self._stop_event.is_set():
                     break
-                stream.write(frames[start : start + chunk_frames])
+                stream.write(frames[start : start + 1024])
         finally:
             with PORTAUDIO_LOCK:
                 try:
                     stream.stop()
                 finally:
                     stream.close()
+
+    def _play_audio_array(self, audio: np.ndarray, sample_rate: int, channels: int) -> None:
+        if audio.size == 0 or self._stop_event.is_set():
+            return
+        if self.output_device is None and winsound is not None:
+            self._play_winsound(audio, sample_rate=sample_rate, channels=channels)
+            return
+        device = self._effective_device()
+        self._play_portaudio(audio, sample_rate=sample_rate, channels=channels, device=device)
 
     @staticmethod
     def _resample_int16(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
@@ -413,7 +466,6 @@ class AudioPlayer:
         return np.column_stack(cols).astype(np.int16)
 
     def _play_wav_file(self, wav_path: Path) -> None:
-        assert sd is not None
         with wave.open(str(wav_path), "rb") as wf:
             channels = wf.getnchannels()
             sample_rate = wf.getframerate()
@@ -430,22 +482,15 @@ class AudioPlayer:
         if self.radio_filter:
             audio = apply_radio_filter(audio, sample_rate=sample_rate, add_squelch=True)
 
-        device = self._effective_device()
-        out_rate = self._resolve_playback_rate(device, sample_rate, channels=channels)
-        audio = self._resample_int16(audio, sample_rate, out_rate)
-        self._write_blocking(audio, sample_rate=out_rate, channels=channels, device=device)
+        self._play_audio_array(audio, sample_rate=sample_rate, channels=channels)
 
     def _play_pcm_bytes(self, pcm_bytes: bytes, sample_rate: int) -> None:
-        assert sd is not None
         if not pcm_bytes:
             return
         audio = np.frombuffer(pcm_bytes, dtype=np.int16)
         if self.radio_filter:
             audio = apply_radio_filter(audio, sample_rate=sample_rate, add_squelch=True)
-        device = self._effective_device()
-        out_rate = self._resolve_playback_rate(device, sample_rate, channels=1)
-        audio = self._resample_int16(audio, sample_rate, out_rate)
-        self._write_blocking(audio, sample_rate=out_rate, channels=1, device=device)
+        self._play_audio_array(audio, sample_rate=sample_rate, channels=1)
 
     def _play_pcm_stream(self, chunks: Iterator[bytes], sample_rate: int) -> None:
         assert sd is not None

@@ -112,6 +112,7 @@ class RaceEngineerApp:
             session_store=self.session_store,
             overlay_handler=self._apply_overlay_action,
             overlay_state_getter=lambda: dict(self.settings.get("overlays") or {}),
+            max_history_turns=int(ai_cfg.get("history_turns", 6)),
         )
 
         self._state_lock = threading.Lock()
@@ -369,18 +370,21 @@ class RaceEngineerApp:
             if state.connected and not was_connected:
                 was_connected = True
                 self.rules.reset()
+                self.strategist.clear_history()
                 self.add_race_control_event(f"SIMULADOR CONECTADO · {state.track_name.upper()}")
             elif not state.connected and was_connected:
                 was_connected = False
                 last_session_key = None
                 self.rules.reset()
                 self.lap_analyzer.reset()
+                self.strategist.clear_history()
                 self.add_race_control_event("SIMULADOR ENCERRADO · AGUARDANDO PRÓXIMA SESSÃO")
 
             if state.connected:
                 cur_key = (state.car_name, state.track_name, state.session_type, state.subsession_id)
                 if last_session_key is not None and cur_key != last_session_key:
                     self.rules.reset()
+                    self.strategist.clear_history()
                 last_session_key = cur_key
 
                 callout = self.lap_analyzer.record_frame(state)

@@ -66,6 +66,7 @@ ai:
   tts_model: gemini-2.5-flash-preview-tts
   tts_voice: Orus
   language: pt-BR
+  history_turns: 6
 overlays:
   locked: true
   standings:

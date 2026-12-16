@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import itertools
 import json
 import logging
 import os
+import threading
 import time
 from typing import Any
 
@@ -37,6 +39,7 @@ REGRAS ESTRITAS (ZERO ALUCINAÇÃO):
   {"reply": "frase curta falada no radio", "actions": []}
 - O campo "reply" deve estar em Português do Brasil (pt-BR), com no máximo 2 frases curtas (até 35 palavras), sem markdown, asteriscos ou emojis.
 - Baseie-se EXCLUSIVAMENTE nos números do JSON de telemetria fornecido. Se um dado for null ou ausente, diga objetivamente que ainda não está disponível — NUNCA invente números, combustível ou pneus de adversários.
+- Se houver "HISTÓRICO RECENTE DO RÁDIO", use-o para entender continuidade e referências do piloto (ex.: "eles", "ele", "isso", "e quanto aguenta?", "e no box?"), mas para QUALQUER número atual (combustível, posição, volta, gap, desgaste) use SEMPRE a TELEMETRIA ATUAL — nunca repita valores antigos do histórico se já mudaram.
 - Para desgaste dos seus pneus, use apenas "tire_stint_estimate". ATENÇÃO: "voltas_ja_rodadas_no_stint" significa quantas voltas você JÁ rodou com esse jogo de pneus (NÃO é autonomia restante!).
 - Ao falar tempos de volta no formato "1:01.860", leia naturalmente como "um minuto e um ponto oito" (nunca diga "sessenta e um vírgula oito segundos").
 - Se o piloto perguntar "o que vamos fazer no box", "o que está programado/marcado no box/pit", responda EXCLUSIVAMENTE com base em "pit_and_stint.scheduled_pit_service" (litros marcados, pneus selecionados, para-brisa, reparo rápido; se tudo falso, diga que não há nada programado no box).
@@ -81,6 +84,8 @@ class RaceStrategist:
         overlay_handler: Callable[[dict[str, Any]], None] | None = None,
         overlay_state_getter: Callable[[], dict[str, Any]] | None = None,
         temperature: float = 0.1,
+        max_history_turns: int = 6,
+        history_ttl_sec: float = 300.0,
     ) -> None:
         load_dotenv()
         self._api_key = (api_key or os.getenv("GEMINI_API_KEY") or "").strip()
@@ -92,9 +97,52 @@ class RaceStrategist:
         self._overlay_handler = overlay_handler
         self._overlay_state_getter = overlay_state_getter
         self.temperature = temperature
+        self.max_history_turns = max(0, int(max_history_turns))
+        self.history_ttl_sec = max(10.0, float(history_ttl_sec))
+        self._history_lock = threading.Lock()
+        self._history: deque[dict[str, Any]] = deque(maxlen=max(1, self.max_history_turns))
         self._router = CommandRouter()
         self._reply_seq = itertools.count(1)
         self._client = None
+
+    def clear_history(self) -> None:
+        with self._history_lock:
+            self._history.clear()
+
+    def get_recent_history(self) -> list[dict[str, Any]]:
+        if self.max_history_turns <= 0:
+            return []
+        cutoff = time.monotonic() - self.history_ttl_sec
+        with self._history_lock:
+            return [dict(item) for item in self._history if item["ts"] >= cutoff]
+
+    def _record_turn(self, state: RaceState, question: str, reply: str, actions: list[str]) -> None:
+        if self.max_history_turns <= 0:
+            return
+        with self._history_lock:
+            self._history.append(
+                {
+                    "ts": time.monotonic(),
+                    "lap": state.timing.current_lap,
+                    "pilot": " ".join(question.strip().split())[:180],
+                    "engineer": " ".join(reply.strip().split())[:220],
+                    "actions": list(actions),
+                }
+            )
+
+    def _format_history_block(self) -> str:
+        recent = self.get_recent_history()
+        if not recent:
+            return ""
+        lines = [
+            "HISTÓRICO RECENTE DO RÁDIO (apenas contexto da conversa; para números atuais use SEMPRE a TELEMETRIA ATUAL):"
+        ]
+        for turn in recent:
+            act_txt = f" [ações: {', '.join(turn['actions'])}]" if turn["actions"] else ""
+            lines.append(
+                f"- [V{turn['lap']}] Piloto: \"{turn['pilot']}\" -> Engenheiro: \"{turn['engineer']}\"{act_txt}"
+            )
+        return "\n".join(lines) + "\n\n"
 
     @property
     def is_configured(self) -> bool:
@@ -157,6 +205,7 @@ class RaceStrategist:
         )
         if routed.handled:
             latency_ms = int((time.monotonic() - t0) * 1000)
+            self._record_turn(state, question, routed.reply, routed.executed_descriptions)
             self._speak_if_needed(routed.reply, speak)
             return StrategyResponse(
                 text=routed.reply,
@@ -186,12 +235,13 @@ class RaceStrategist:
             except Exception as exc:
                 logger.warning("Falha na API Gemini (%s). Usando fallback local.", exc)
                 print(f"[AVISO IA] Gemini indisponivel ({exc}). Usando resposta local.", flush=True)
-                text = self._local_fallback(question, state)
+                text = self._local_fallback_with_history(question, state)
                 source = "local_fallback"
         else:
-            text = self._local_fallback(question, state)
+            text = self._local_fallback_with_history(question, state)
             source = "local_fallback"
 
+        self._record_turn(state, question, text, executed_actions)
         latency_ms = int((time.monotonic() - t0) * 1000)
         self._speak_if_needed(text, speak)
 
@@ -213,13 +263,18 @@ class RaceStrategist:
                 category="ai",
             )
 
-    def _call_gemini_structured(self, question: str, context_json: str) -> tuple[str, list[dict[str, Any]]]:
-        assert types is not None
-        client = self._get_client()
-        prompt = (
+    def _build_gemini_prompt(self, question: str, context_json: str) -> str:
+        history_block = self._format_history_block()
+        return (
+            f"{history_block}"
             f"TELEMETRIA ATUAL (JSON):\n{context_json}\n\n"
             f"FALA DO PILOTO:\n{question.strip()}"
         )
+
+    def _call_gemini_structured(self, question: str, context_json: str) -> tuple[str, list[dict[str, Any]]]:
+        assert types is not None
+        client = self._get_client()
+        prompt = self._build_gemini_prompt(question, context_json)
         response = client.models.generate_content(
             model=self.model,
             contents=prompt,
@@ -244,6 +299,19 @@ class RaceStrategist:
         except json.JSONDecodeError:
             # Fallback seguro caso o modelo devolva texto puro: nunca executa acoes nao estruturadas
             return " ".join(raw_text.split()), []
+
+    def _local_fallback_with_history(self, question: str, state: RaceState) -> str:
+        """Usa o historico recente para resolver perguntas curtas de continuacao no fallback offline."""
+        direct = self._local_fallback(question, state)
+        q = question.lower().strip()
+        is_generic = direct.startswith("Posição P")
+        if is_generic and len(q.split()) <= 7:
+            recent = self.get_recent_history()
+            if recent:
+                prev_q = str(recent[-1].get("pilot") or "").lower()
+                if any(w in prev_q for w in ("pneu", "desgaste", "stint", "ritmo", "combust", "litro", "chuva", "clima", "gap", "frente", "atras", "box", "pit")):
+                    return self._local_fallback(f"{prev_q} {question}", state)
+        return direct
 
     @staticmethod
     def _local_fallback(question: str, state: RaceState) -> str:

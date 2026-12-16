@@ -192,3 +192,37 @@ def test_ai_snapshot_formatting_and_sof_fallback() -> None:
 
     ans_sof = strat._local_fallback("o que significa soft", st)
     assert "Strength of Field" in ans_sof and "1850" in ans_sof
+
+
+def test_strategist_conversation_memory_window_and_followup() -> None:
+    st = RaceState(source="iracing", connected=True, player_position=4)
+    st.timing.current_lap = 8
+    st.pit.stint_laps = 8
+    st.fuel.level_l = 18.0
+    st.fuel.laps_remaining = 6.2
+
+    strat = RaceStrategist(api_key="", max_history_turns=3, history_ttl_sec=300.0)
+    # 1) Pergunta inicial sobre pneus
+    r1 = strat.ask("como esta o desgaste dos pneus?", st, speak=False)
+    assert "desgaste" in r1.text.lower() or "stint" in r1.text.lower()
+
+    # 2) Prompt enviado ao Gemini deve conter o historico recente do radio
+    prompt = strat._build_gemini_prompt("e eles aguentam ate o fim?", "{}")
+    assert "HISTÓRICO RECENTE DO RÁDIO" in prompt
+    assert "como esta o desgaste dos pneus?" in prompt
+
+    # 3) Pergunta curta de continuacao mesmo no fallback local aproveita o assunto anterior (pneus)
+    r2 = strat.ask("e isso ainda aguenta?", st, speak=False)
+    assert "stint" in r2.text.lower() or "desgaste" in r2.text.lower()
+
+    # 4) Janela deslizante limita a max_history_turns=3
+    strat.ask("como esta o combustivel?", st, speak=False)
+    strat.ask("qual o clima?", st, speak=False)
+    hist = strat.get_recent_history()
+    assert len(hist) == 3
+    assert hist[-1]["pilot"] == "qual o clima?"
+
+    # 5) Limpeza ao trocar de sessao zera o historico
+    strat.clear_history()
+    assert strat.get_recent_history() == []
+    assert "HISTÓRICO RECENTE DO RÁDIO" not in strat._build_gemini_prompt("teste", "{}")

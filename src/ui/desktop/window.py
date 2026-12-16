@@ -6,7 +6,7 @@ import sys
 import threading
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -92,8 +92,11 @@ QLineEdit#radioInput:focus {{
 class PitWallWindow(QMainWindow):
     """Aplicativo Desktop Nativo (PySide6) responsivo de 1366x768 ate 2560x1600 / 4K."""
 
+    _overlays_updated_signal = Signal(dict)
+
     def __init__(self, app: RaceEngineerApp) -> None:
         super().__init__()
+        self._overlays_updated_signal.connect(self._apply_overlays_on_ui_thread)
         self.app = app
         fam = load_app_fonts()
         qt_inst = QApplication.instance()
@@ -762,6 +765,10 @@ class PitWallWindow(QMainWindow):
         self.app.apply_settings_update({"overlays": {oid: {"x": x, "y": y}}, "_silent": True})
 
     def _on_overlays_config_updated(self, ov_cfg: dict) -> None:
+        # Pode ser chamado de thread de voz/IA -> redireciona com seguranca para a thread Qt
+        self._overlays_updated_signal.emit(dict(ov_cfg))
+
+    def _apply_overlays_on_ui_thread(self, ov_cfg: dict) -> None:
         self.overlays.apply_config(ov_cfg)
         self._sync_overlay_menu_state()
 

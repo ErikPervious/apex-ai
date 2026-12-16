@@ -52,6 +52,7 @@ class RaceEngineerApp:
         self.rules_hz = float(tel_cfg.get("rules_hz", 2))
 
         self._feed_lock = threading.Lock()
+        self._radio_file_lock = threading.Lock()
         self._feed: deque[dict[str, str]] = deque(maxlen=60)
         self._rc_log: deque[dict[str, str]] = deque(maxlen=30)
         self.session_store = SessionStore(base_dir=Path("data/sessions"), mock_dir=Path("cache/mock_sessions"))
@@ -109,6 +110,8 @@ class RaceEngineerApp:
             pit_controller=self.pit,
             lap_analyzer=self.lap_analyzer,
             session_store=self.session_store,
+            overlay_handler=self._apply_overlay_action,
+            overlay_state_getter=lambda: dict(self.settings.get("overlays") or {}),
         )
 
         self._state_lock = threading.Lock()
@@ -151,12 +154,16 @@ class RaceEngineerApp:
             return radio_path
         return self._fallback_radio_log
 
+    def _apply_overlay_action(self, ov_patch: dict[str, Any]) -> None:
+        self.apply_settings_update({"overlays": ov_patch, "_silent": True})
+
     def _append_radio_audit(self, record: dict[str, Any]) -> None:
         try:
-            path = self._current_radio_log_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"ts": datetime.now().isoformat(timespec="seconds"), **record}, ensure_ascii=False) + "\n")
+            with self._radio_file_lock:
+                path = self._current_radio_log_path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"ts": datetime.now().isoformat(timespec="seconds"), **record}, ensure_ascii=False) + "\n")
         except Exception:
             pass
 
@@ -351,6 +358,7 @@ class RaceEngineerApp:
         rules_interval = 1.0 / max(0.5, self.rules_hz)
         last_rules_eval = 0.0
         was_connected = False
+        last_session_key: tuple[str, str, str, int] | None = None
 
         while not self._stop_event.is_set():
             tick_start = time.monotonic()
@@ -360,12 +368,21 @@ class RaceEngineerApp:
 
             if state.connected and not was_connected:
                 was_connected = True
+                self.rules.reset()
                 self.add_race_control_event(f"SIMULADOR CONECTADO · {state.track_name.upper()}")
             elif not state.connected and was_connected:
                 was_connected = False
+                last_session_key = None
+                self.rules.reset()
+                self.lap_analyzer.reset()
                 self.add_race_control_event("SIMULADOR ENCERRADO · AGUARDANDO PRÓXIMA SESSÃO")
 
             if state.connected:
+                cur_key = (state.car_name, state.track_name, state.session_type, state.subsession_id)
+                if last_session_key is not None and cur_key != last_session_key:
+                    self.rules.reset()
+                last_session_key = cur_key
+
                 callout = self.lap_analyzer.record_frame(state)
                 if callout is not None and self.rules.is_rule_enabled("corner_coaching"):
                     self.audio.enqueue_tts(

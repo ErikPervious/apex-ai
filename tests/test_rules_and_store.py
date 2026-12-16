@@ -16,6 +16,7 @@ def test_rules_engine_rejoin_voice_transitions() -> None:
     assert engine.evaluate(s0) == []
 
     s_hold = client.read_state()
+    s_hold.speed_kph = 25.0
     s_hold.rejoin_active = True
     s_hold.rejoin_status = "hold"
     s_hold.rejoin_gap_sec = 1.4

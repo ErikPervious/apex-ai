@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import itertools
 import json
@@ -36,10 +37,12 @@ REGRAS ESTRITAS (ZERO ALUCINAÇÃO):
   {"reply": "frase curta falada no radio", "actions": []}
 - O campo "reply" deve estar em Português do Brasil (pt-BR), com no máximo 2 frases curtas (até 35 palavras), sem markdown, asteriscos ou emojis.
 - Baseie-se EXCLUSIVAMENTE nos números do JSON de telemetria fornecido. Se um dado for null ou ausente, diga objetivamente que ainda não está disponível — NUNCA invente números, combustível ou pneus de adversários.
-- Para desgaste dos seus pneus, use apenas "tire_stint_estimate".
+- Para desgaste dos seus pneus, use apenas "tire_stint_estimate". ATENÇÃO: "voltas_ja_rodadas_no_stint" significa quantas voltas você JÁ rodou com esse jogo de pneus (NÃO é autonomia restante!).
+- Ao falar tempos de volta no formato "1:01.860", leia naturalmente como "um minuto e um ponto oito" (nunca diga "sessenta e um vírgula oito segundos").
 - Se o piloto perguntar "o que vamos fazer no box", "o que está programado/marcado no box/pit", responda EXCLUSIVAMENTE com base em "pit_and_stint.scheduled_pit_service" (litros marcados, pneus selecionados, para-brisa, reparo rápido; se tudo falso, diga que não há nada programado no box).
 - Se o piloto pedir APENAS/SÓ/SOMENTE um serviço no box (ex: "apenas abastecer 50 litros" ou "só trocar os pneus"), inclua SEMPRE {"name": "clear_all", "params": {}} como PRIMEIRA ação em "actions" antes do serviço desejado para desmarcar o restante.
-- Só preencha "actions" se o piloto pedir explicitamente uma ação de box/chat. Ações permitidas (WHITELIST):
+- Você PODE ligar, ocultar, travar ou destravar os overlays do Monitor 1 ("standings", "relative", "spotter_rejoin", "inputs" ou "all") quando o piloto pedir.
+- Só preencha "actions" se o piloto pedir explicitamente uma ação de box, chat ou overlay. Ações permitidas (WHITELIST):
   - {"name": "set_fuel", "params": {"liters": <numero 0..150>}}
   - {"name": "set_fuel_auto", "params": {}}
   - {"name": "clear_fuel", "params": {}}
@@ -49,6 +52,8 @@ REGRAS ESTRITAS (ZERO ALUCINAÇÃO):
   - {"name": "fast_repair", "params": {}}
   - {"name": "clear_all", "params": {}}
   - {"name": "send_chat_macro", "params": {"macro_index": <1..15>}}
+  - {"name": "set_overlay", "params": {"target": "standings|relative|spotter_rejoin|inputs|all", "enabled": true/false}}
+  - {"name": "set_overlays_locked", "params": {"locked": true/false}}
 - Para perguntas puramente informativas ou estratégicas, mantenha "actions": [].
 """
 
@@ -73,6 +78,8 @@ class RaceStrategist:
         pit_controller: PitController | None = None,
         lap_analyzer: LapCornerAnalyzer | None = None,
         session_store: SessionStore | None = None,
+        overlay_handler: Callable[[dict[str, Any]], None] | None = None,
+        overlay_state_getter: Callable[[], dict[str, Any]] | None = None,
         temperature: float = 0.1,
     ) -> None:
         load_dotenv()
@@ -82,6 +89,8 @@ class RaceStrategist:
         self._pit = pit_controller
         self._lap_analyzer = lap_analyzer
         self._session_store = session_store
+        self._overlay_handler = overlay_handler
+        self._overlay_state_getter = overlay_state_getter
         self.temperature = temperature
         self._router = CommandRouter()
         self._reply_seq = itertools.count(1)
@@ -108,10 +117,19 @@ class RaceStrategist:
         snapshot = state.to_ai_snapshot()
         stint = RulesEngine.estimate_stint_status(state)
         snapshot["tire_stint_estimate"] = {
-            "stint_laps": stint.stint_laps,
+            "voltas_ja_rodadas_no_stint": stint.stint_laps,
             "pace_drop_sec": stint.pace_drop_sec,
             "wear_level": stint.wear_level,
         }
+        if self._overlay_state_getter is not None:
+            raw_ov = self._overlay_state_getter() or {}
+            snapshot["overlays_status"] = {
+                "locked": bool(raw_ov.get("locked", True)),
+                **{
+                    k: bool((raw_ov.get(k) or {}).get("enabled", False))
+                    for k in ("standings", "relative", "spotter_rejoin", "inputs")
+                },
+            }
         if self._lap_analyzer is not None:
             snapshot["corner_analysis"] = self._lap_analyzer.to_ai_summary()
         if self._session_store is not None:
@@ -131,7 +149,12 @@ class RaceStrategist:
         """Processa comando direto localmente (< 2 ms) ou consulta Gemini Flash com validacao estrita."""
         t0 = time.monotonic()
 
-        routed = self._router.try_handle_local(question, state, self._pit)
+        routed = self._router.try_handle_local(
+            question,
+            state,
+            self._pit,
+            overlay_handler=self._overlay_handler,
+        )
         if routed.handled:
             latency_ms = int((time.monotonic() - t0) * 1000)
             self._speak_if_needed(routed.reply, speak)
@@ -150,10 +173,15 @@ class RaceStrategist:
         if self.is_configured:
             try:
                 text, raw_actions = self._call_gemini_structured(question, context_json)
-                if raw_actions and self._pit is not None:
+                if raw_actions:
                     valid = self._router.validate_raw_actions(raw_actions)
                     if valid:
-                        executed_actions = self._router.execute_actions(valid, state, self._pit)
+                        executed_actions = self._router.execute_actions(
+                            valid,
+                            state,
+                            self._pit,
+                            overlay_handler=self._overlay_handler,
+                        )
                 source = "gemini"
             except Exception as exc:
                 logger.warning("Falha na API Gemini (%s). Usando fallback local.", exc)
@@ -251,7 +279,11 @@ class RaceStrategist:
                 items.append("reparo rápido")
             return "Programado para o box: " + ", ".join(items) + "."
 
-        if any(w in q for w in ("irating", "i-rating", "sof", "rating", "pontos de ir", "ganho de ir")):
+        if any(w in q for w in ("o que significa sof", "o que significa soft", "o que e sof", "o que é sof")):
+            sof_extra = f" Nesta corrida o SOF está em {state.sof}." if state.sof > 0 else ""
+            return f"SOF é a força média de iRating da sala (Strength of Field) — quanto maior o SOF, mais pontos a corrida vale.{sof_extra}"
+
+        if any(w in q for w in ("irating", "i-rating", "i hate", "arreio", "sof", "rating", "pontos de ir", "ganho de ir")):
             parts = []
             if state.sof > 0:
                 parts.append(f"SOF do split em {state.sof}")

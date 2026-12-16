@@ -265,8 +265,8 @@ class RaceState:
                 "country": r.country_code,
                 "gap_sec": round(r.gap_to_player_sec, 2) if r.gap_to_player_sec is not None else None,
                 "gap_leader_sec": round(r.gap_to_leader_sec, 2) if r.gap_to_leader_sec is not None else None,
-                "last_lap": round(r.last_lap_time_sec, 3) if r.last_lap_time_sec else None,
-                "best_lap": round(r.best_lap_time_sec, 3) if r.best_lap_time_sec else None,
+                "last_lap": format_lap_time(r.last_lap_time_sec) if r.last_lap_time_sec else None,
+                "best_lap": format_lap_time(r.best_lap_time_sec) if r.best_lap_time_sec else None,
                 "in_pit": r.on_pit_road,
                 "license": r.license_str,
                 "irating": r.irating,
@@ -282,10 +282,23 @@ class RaceState:
                 "driver": e.driver_name,
                 "car_model": e.car_screen_name or None,
                 "gap_leader_sec": round(e.gap_to_leader_sec, 2) if e.gap_to_leader_sec is not None else 0.0,
-                "last_lap": round(e.last_lap_time_sec, 3) if e.last_lap_time_sec else None,
+                "last_lap": format_lap_time(e.last_lap_time_sec) if e.last_lap_time_sec else None,
                 "in_pit": e.on_pit_road,
             }
             for e in self.standings[:3]
+        ]
+
+        ahead_pack = [
+            {
+                "pos": e.position,
+                "driver": e.driver_name,
+                "car_model": e.car_screen_name or None,
+                "gap_sec": round(e.gap_to_player_sec, 2) if e.gap_to_player_sec is not None else None,
+                "last_lap": format_lap_time(e.last_lap_time_sec) if e.last_lap_time_sec else None,
+                "in_pit": e.on_pit_road,
+            }
+            for e in self.standings
+            if not e.is_player and self.player_position > 0 and 0 < (self.player_position - e.position) <= 5
         ]
 
         rel_traffic = [
@@ -324,10 +337,11 @@ class RaceState:
                 "flags": self.active_flags,
             },
             "top3": top3,
+            "ahead_pack": ahead_pack,
             "leader": {
                 "driver": leader_entry.driver_name,
                 "car_model": leader_entry.car_screen_name or None,
-                "last_lap": round(leader_entry.last_lap_time_sec, 3) if leader_entry.last_lap_time_sec else None,
+                "last_lap": format_lap_time(leader_entry.last_lap_time_sec) if leader_entry.last_lap_time_sec else None,
             }
             if leader_entry
             else None,

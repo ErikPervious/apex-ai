@@ -84,6 +84,7 @@ class RulesEngine:
         self._last_flags: set[str] = set()
         self._abs_samples: deque[bool] = deque(maxlen=self.config.abs_window_ticks)
         self._last_rejoin_status: str = "inactive"
+        self._rejoin_active_since: float | None = None
 
     def set_rule_enabled(self, rule_id: str, enabled: bool) -> None:
         self.config.enabled_rules[rule_id] = bool(enabled)
@@ -106,6 +107,7 @@ class RulesEngine:
         self._last_flags.clear()
         self._abs_samples.clear()
         self._last_rejoin_status = "inactive"
+        self._rejoin_active_since = None
 
     def _emit(self, events: list[RuleEvent], alert_id: str, reason: str) -> None:
         if not self.is_rule_enabled(alert_id):
@@ -225,7 +227,22 @@ class RulesEngine:
                     self._emit(events, "abs_heavy", f"ABS ativo em {ratio * 100:.0f}% dos ultimos ticks")
                     self._abs_samples.clear()
 
-        cur_rejoin = state.rejoin_status if state.rejoin_active else "inactive"
+        # Silencia Rejoin por voz apos bandeira quadriculada e exige off-track sustentado (>=0.7s) ou baixa velocidade (<65 km/h)
+        is_post_finish = "checkered" in cur_flags
+        now_mono = time.monotonic()
+        if state.rejoin_active and not is_post_finish:
+            if self._rejoin_active_since is None:
+                self._rejoin_active_since = now_mono
+            sustained = (
+                self._last_rejoin_status != "inactive"
+                or (now_mono - self._rejoin_active_since) >= 0.7
+                or state.speed_kph < 65.0
+            )
+            cur_rejoin = state.rejoin_status if sustained else "inactive"
+        else:
+            self._rejoin_active_since = None
+            cur_rejoin = "inactive"
+
         if cur_rejoin != self._last_rejoin_status:
             if self.is_rule_enabled("rejoin_voice") and cur_rejoin != "inactive":
                 if cur_rejoin == "hold":

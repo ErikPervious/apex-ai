@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import re
 from typing import Any
@@ -8,6 +9,15 @@ import unicodedata
 from src.actions.pit_controller import PitController
 from src.telemetry.state import RaceState
 
+
+VALID_OVERLAY_IDS = ("standings", "relative", "spotter_rejoin", "inputs")
+OVERLAY_LABELS = {
+    "standings": "overlay de grid",
+    "relative": "overlay de relative",
+    "spotter_rejoin": "overlay de spotter e rejoin",
+    "inputs": "overlay de inputs",
+    "all": "todos os overlays",
+}
 
 ALLOWED_ACTIONS = {
     "set_fuel",
@@ -19,6 +29,8 @@ ALLOWED_ACTIONS = {
     "fast_repair",
     "clear_all",
     "send_chat_macro",
+    "set_overlay",
+    "set_overlays_locked",
 }
 
 
@@ -190,11 +202,62 @@ class CommandRouter:
             elif "desculpa" in norm:
                 actions.append(CommandAction("send_chat_macro", {"macro_index": 6}))
 
-        has_pit_service_action = any(a.name != "send_chat_macro" for a in actions)
+        has_pit_service_action = any(a.name not in ("send_chat_macro", "set_overlay", "set_overlays_locked") for a in actions)
         if is_exclusive_service and has_pit_service_action and all(a.name != "clear_all" for a in actions):
             actions.insert(0, CommandAction("clear_all"))
 
+        # Comandos diretos de Overlays do Monitor 1 (ocultar/mostrar/travar/destravar)
+        overlay_actions = CommandRouter._parse_overlay_actions(norm)
+        actions.extend(overlay_actions)
+
         return actions
+
+    @staticmethod
+    def _parse_overlay_actions(norm: str) -> list[CommandAction]:
+        has_overlay_word = "overlay" in norm or "overlays" in norm
+        if any(w in norm for w in ("destrava", "destravar", "libera", "liberar")) and has_overlay_word:
+            return [CommandAction("set_overlays_locked", {"locked": False})]
+        if any(w in norm for w in ("trava", "travar", "fixa", "fixar", "bloqueia", "bloquear")) and has_overlay_word:
+            return [CommandAction("set_overlays_locked", {"locked": True})]
+
+        want_hide = bool(
+            re.search(
+                r"\b(oculta|ocultar|esconde|esconder|desativa|desativar|desliga|desligar|fecha|fechar|tira|tirar|remove|remover|some|sumir|desabilita|desabilitar)\b",
+                norm,
+            )
+        )
+        want_show = bool(
+            re.search(
+                r"\b(ativa|ativar|liga|ligar|mostra|mostrar|exibe|exibir|abre|abrir|coloca|colocar|habilita|habilitar|volta|voltar)\b",
+                norm,
+            )
+        )
+        if not (want_hide or want_show):
+            return []
+        # Se ambos aparecerem (ex: "desativa"), prioriza ocultar
+        enabled = not want_hide
+
+        targets: list[str] = []
+        if any(w in norm for w in ("grid", "standing", "standings", "classificacao", "tabela")):
+            targets.append("standings")
+        if any(w in norm for w in ("relative", "relativo")):
+            targets.append("relative")
+        if any(w in norm for w in ("spotter", "rejoin")):
+            targets.append("spotter_rejoin")
+        if any(w in norm for w in ("inputs", "input", "pedais", "pedal")):
+            targets.append("inputs")
+
+        if targets:
+            # Evita falso positivo em perguntas sem mencao de overlay/tela quando fala de "volante" ou similar
+            if has_overlay_word or any(
+                w in norm for w in ("grid", "standing", "standings", "relative", "relativo", "spotter", "rejoin", "inputs", "pedais", "tela")
+            ):
+                return [CommandAction("set_overlay", {"target": t, "enabled": enabled}) for t in targets]
+            return []
+
+        if has_overlay_word:
+            return [CommandAction("set_overlay", {"target": "all", "enabled": enabled})]
+        return []
 
     @staticmethod
     def validate_raw_actions(raw_actions: Any) -> list[CommandAction]:
@@ -236,6 +299,12 @@ class CommandRouter:
                     continue
                 if 1 <= idx <= 15:
                     validated.append(CommandAction("send_chat_macro", {"macro_index": idx}))
+            elif name == "set_overlay":
+                target = str(params.get("target") or "").strip().lower()
+                if target in VALID_OVERLAY_IDS or target == "all":
+                    validated.append(CommandAction("set_overlay", {"target": target, "enabled": bool(params.get("enabled", True))}))
+            elif name == "set_overlays_locked":
+                validated.append(CommandAction("set_overlays_locked", {"locked": bool(params.get("locked", True))}))
             else:
                 validated.append(CommandAction(name))
         return validated
@@ -244,14 +313,41 @@ class CommandRouter:
     def execute_actions(
         actions: list[CommandAction],
         state: RaceState,
-        pit: PitController,
+        pit: PitController | None,
+        overlay_handler: Callable[[dict[str, Any]], None] | None = None,
     ) -> list[str]:
-        """Executa apenas acoes ja validadas no PitController (com anuncio silencioso para evitar duplo audio)."""
+        """Executa apenas acoes ja validadas no PitController e/ou OverlayManager."""
         executed: list[str] = []
-        prev_announce = pit._announce_confirmations
-        pit._announce_confirmations = False
+        prev_announce = pit._announce_confirmations if pit is not None else False
+        if pit is not None:
+            pit._announce_confirmations = False
         try:
             for act in actions:
+                if act.name == "set_overlay":
+                    if overlay_handler is None:
+                        continue
+                    target = str(act.params.get("target", "all"))
+                    enabled = bool(act.params.get("enabled", True))
+                    if target == "all":
+                        patch = {oid: {"enabled": enabled} for oid in VALID_OVERLAY_IDS}
+                    else:
+                        patch = {target: {"enabled": enabled}}
+                    overlay_handler(patch)
+                    lbl = OVERLAY_LABELS.get(target, target)
+                    verb = "ativado" if enabled else "ocultado"
+                    if target == "all":
+                        verb = "ativados" if enabled else "ocultados"
+                    executed.append(f"{lbl} {verb}")
+                    continue
+                if act.name == "set_overlays_locked":
+                    if overlay_handler is None:
+                        continue
+                    locked = bool(act.params.get("locked", True))
+                    overlay_handler({"locked": locked})
+                    executed.append("overlays travados" if locked else "overlays destravados para arrastar")
+                    continue
+                if pit is None:
+                    continue
                 if act.name == "clear_all":
                     pit.clear_all()
                     executed.append("serviços de box limpos")
@@ -309,7 +405,8 @@ class CommandRouter:
                     pit.send_chat_macro(idx)
                     executed.append(f"macro de chat {idx} enviada")
         finally:
-            pit._announce_confirmations = prev_announce
+            if pit is not None:
+                pit._announce_confirmations = prev_announce
         return executed
 
     def try_handle_local(
@@ -317,13 +414,14 @@ class CommandRouter:
         text: str,
         state: RaceState,
         pit: PitController | None,
+        overlay_handler: Callable[[dict[str, Any]], None] | None = None,
     ) -> RoutedExecution:
-        """Tenta resolver comandos diretos de pit/chat localmente em < 2 ms."""
+        """Tenta resolver comandos diretos de pit/chat/overlays localmente em < 2 ms."""
         actions = self.parse_local_actions(text)
-        if not actions or pit is None:
+        if not actions:
             return RoutedExecution(handled=False, reply="")
 
-        executed = self.execute_actions(actions, state, pit)
+        executed = self.execute_actions(actions, state, pit, overlay_handler=overlay_handler)
         if not executed:
             return RoutedExecution(handled=False, reply="")
 

@@ -149,12 +149,22 @@ class LapCornerAnalyzer:
 
     def ensure_session_files(self, state: RaceState) -> tuple[Path, Path]:
         with self._lock:
+            changed = (
+                (self._track_name not in ("Unknown", state.track_name) and state.track_name != "Unknown")
+                or (self._car_name not in ("Unknown", state.car_name) and state.car_name != "Unknown")
+                or (self._session_type not in ("Unknown", state.session_type) and state.session_type != "Unknown")
+            )
+            if changed:
+                self._session_file = None
+                self._radio_file = None
             if state.track_name != "Unknown":
                 self._track_name = state.track_name
             if state.car_name != "Unknown":
                 self._car_name = state.car_name
             if state.session_type != "Unknown":
                 self._session_type = state.session_type
+            if state.subsession_id > 0:
+                self._subsession_id = state.subsession_id
             self._session_environment = state.session_environment
             if self._session_file is None or self._radio_file is None:
                 self._session_file, self._radio_file = self.store.create_session_paths(
@@ -178,7 +188,13 @@ class LapCornerAnalyzer:
             self._history_by_corner.clear()
             self._laps.clear()
             self._recent_callouts.clear()
+            self._track_name = "Unknown"
+            self._car_name = "Unknown"
+            self._session_type = "Unknown"
+            self._session_environment = "offline"
+            self._subsession_id = 0
             self._session_file = None
+            self._radio_file = None
 
     def record_frame(self, state: RaceState) -> CoachingCallout | None:
         """Registra um frame (60 Hz) e retorna um CoachingCallout apenas em desvios relevantes."""
@@ -187,14 +203,23 @@ class LapCornerAnalyzer:
 
         with self._lock:
             track_changed = self._track_name not in ("Unknown", state.track_name) and state.track_name != "Unknown"
+            car_changed = self._car_name not in ("Unknown", state.car_name) and state.car_name != "Unknown"
             session_changed = self._session_type not in ("Unknown", state.session_type) and state.session_type != "Unknown"
-            if track_changed:
+            subsession_changed = (
+                getattr(self, "_subsession_id", 0) > 0
+                and state.subsession_id > 0
+                and state.subsession_id != getattr(self, "_subsession_id", 0)
+            )
+            if track_changed or car_changed:
                 self._corners.clear()
                 self._history_by_corner.clear()
                 self._laps.clear()
                 self._session_file = None
                 self._radio_file = None
-            elif session_changed:
+                self._current_lap = -1
+                self._current_samples = []
+                self._evaluated_corners_this_lap.clear()
+            elif session_changed or subsession_changed:
                 self._history_by_corner.clear()
                 self._laps.clear()
                 self._session_file = None
@@ -208,6 +233,8 @@ class LapCornerAnalyzer:
                 self._car_name = state.car_name
             if state.session_type != "Unknown":
                 self._session_type = state.session_type
+            if state.subsession_id > 0:
+                self._subsession_id = state.subsession_id
             self._session_environment = state.session_environment
             self._last_incidents = state.incidents.my_incident_count
             self._last_position = state.player_position

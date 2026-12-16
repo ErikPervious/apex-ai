@@ -1,0 +1,134 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+
+@font-face { font-family: 'Google Sans'; src: url('../assets/fonts/GoogleSans-400.ttf') format('truetype'); font-weight: 400; }
+@font-face { font-family: 'Google Sans'; src: url('../assets/fonts/GoogleSans-500.ttf') format('truetype'); font-weight: 500; }
+@font-face { font-family: 'Google Sans'; src: url('../assets/fonts/GoogleSans-600.ttf') format('truetype'); font-weight: 600; }
+@font-face { font-family: 'Google Sans'; src: url('../assets/fonts/GoogleSans-700.ttf') format('truetype'); font-weight: 700; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: transparent !important;
+  font-family: 'Google Sans', 'Segoe UI', sans-serif;
+  color: #f8fafc;
+  -webkit-font-smoothing: antialiased;
+}
+.hidden { opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }
+.visible { opacity: 1; transition: opacity 0.14s ease; }
+
+.wrap { width:100%; height:100%; display:flex; align-items:center; justify-content:space-between; padding:4px 8px; }
+.side { display:flex; gap:4px; align-items:center; height:100%; min-width:34px; }
+.bar { width:11px; height:92%; border-radius:6px; border:2px solid #0b0e14; }
+.bar.sm { width:9px; height:76%; }
+.bar.amber { background:#f59e0b; }
+.bar.red { background:#ef4444; }
+.pill { min-width:170px; height:36px; border-radius:7px; border:2px solid #0b0e14; display:flex; align-items:center; justify-content:space-between; padding:0 14px; font-size:15px; font-weight:700; }
+.pill.hold { background:#ef4444; color:#fff; }
+.pill.caution { background:#facc15; color:#111; }
+.pill.clear { background:#4ade80; color:#111; }
+</style></head><body><div id="wrap" class="wrap hidden"></div><script>
+
+const API_BASE = 'http://127.0.0.1:4747';
+const ASSET_BASE = '../assets';
+const LIC_PALETTE = {
+  P: ['#1b1c20','#b8bcc6','#ffffff'],
+  A: ['#0a3c8c','#2d84ff','#93c8ff'],
+  B: ['#175c1f','#38c242','#9ff5a1'],
+  C: ['#665008','#e0b516','#ffe36e'],
+  D: ['#7d340a','#eb6d1e','#ffb885'],
+  R: ['#6e1111','#e03131','#ff9e9e'],
+};
+const TIRE_MAP = {
+  S: ['#ef4444','S'], M: ['#facc15','M'], H: ['#f3f4f6','H'], W: ['#38bdf8','W'], D: ['#ef4444','S']
+};
+function flagSvg(cc) {
+  const c = (cc || 'IR').toUpperCase();
+  if (c === 'BR') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#009c3b"/><polygon points="12,2 21,8 12,14 3,8" fill="#ffdf00"/><circle cx="12" cy="8" r="3.8" fill="#002776"/><line x1="8.8" y1="7.7" x2="15.2" y2="8.5" stroke="#fff" stroke-width="1"/></svg>`;
+  if (c === 'US') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><g fill="#b22234"><rect y="0" width="24" height="2.3"/><rect y="4.6" width="24" height="2.3"/><rect y="9.2" width="24" height="2.3"/><rect y="13.8" width="24" height="2.3"/></g><rect width="10.5" height="9" fill="#0a3161"/></svg>`;
+  if (c === 'DE') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#111"/><rect y="5.3" width="24" height="5.4" fill="#d00"/><rect y="10.7" width="24" height="5.3" fill="#ffce00"/></svg>`;
+  if (c === 'ES') return `<svg viewBox="0 0 24 16"><rect width="24" height="4" fill="#aa151b"/><rect y="4" width="24" height="8" fill="#f1bf00"/><rect y="12" width="24" height="4" fill="#aa151b"/></svg>`;
+  if (c === 'CA') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect width="6.5" height="16" fill="#d80621"/><rect x="17.5" width="6.5" height="16" fill="#d80621"/><circle cx="12" cy="8" r="3.2" fill="#d80621"/></svg>`;
+  if (c === 'GB') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#012169"/><path d="M0,0 L24,16 M24,0 L0,16" stroke="#fff" stroke-width="3"/><path d="M0,0 L24,16 M24,0 L0,16" stroke="#c8102e" stroke-width="1.3"/><path d="M12,0 V16 M0,8 H24" stroke="#fff" stroke-width="4.5"/><path d="M12,0 V16 M0,8 H24" stroke="#c8102e" stroke-width="2.5"/></svg>`;
+  if (c === 'IT') return `<svg viewBox="0 0 24 16"><rect width="8" height="16" fill="#009246"/><rect x="8" width="8" height="16" fill="#fff"/><rect x="16" width="8" height="16" fill="#ce2b37"/></svg>`;
+  if (c === 'FR') return `<svg viewBox="0 0 24 16"><rect width="8" height="16" fill="#002395"/><rect x="8" width="8" height="16" fill="#fff"/><rect x="16" width="8" height="16" fill="#ed2939"/></svg>`;
+  if (c === 'JP') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><circle cx="12" cy="8" r="4.5" fill="#bc002d"/></svg>`;
+  if (c === 'AR') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#74acdf"/><rect y="5.3" width="24" height="5.4" fill="#fff"/><rect y="10.7" width="24" height="5.3" fill="#74acdf"/><circle cx="12" cy="8" r="1.8" fill="#f6b40e"/></svg>`;
+  if (c === 'PT') return `<svg viewBox="0 0 24 16"><rect width="9.5" height="16" fill="#006600"/><rect x="9.5" width="14.5" height="16" fill="#ff0000"/><circle cx="9.5" cy="8" r="2.8" fill="#ff0"/></svg>`;
+  if (c === 'NL') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#ae1c28"/><rect y="5.3" width="24" height="5.4" fill="#fff"/><rect y="10.7" width="24" height="5.3" fill="#21468b"/></svg>`;
+  if (c === 'AU' || c === 'NZ') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#00247d"/><rect width="10" height="8" fill="#012169"/><path d="M5,0 V8 M0,4 H10" stroke="#fff" stroke-width="2"/><path d="M5,0 V8 M0,4 H10" stroke="#c8102e" stroke-width="1"/></svg>`;
+  return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#1e293b"/><text x="12" y="11" fill="#cbd5e1" font-size="8" font-weight="700" text-anchor="middle">${c.slice(0,2)}</text></svg>`;
+}
+function licPillHtml(r) {
+  const [bg, brd, fg] = LIC_PALETTE[r.lic_letter] || LIC_PALETTE.R;
+  let dTxt = '', dCol = fg;
+  if (r.ir_delta !== null && r.ir_delta !== undefined) {
+    dTxt = r.ir_delta >= 0 ? `+${r.ir_delta}` : `${r.ir_delta}`;
+    dCol = r.ir_delta > 0 ? '#86efac' : (r.ir_delta < 0 ? '#fca5a5' : fg);
+  }
+  return `<div class="pill" style="background:${bg};border-color:${brd};color:${fg}"><span>${r.lic_str}</span><span>${r.ir_k}</span><span style="color:${dCol}">${dTxt}</span></div>`;
+}
+function tireBadgeHtml(tire) {
+  const [col, ch] = TIRE_MAP[tire] || TIRE_MAP.S;
+  return `<span class="tire" style="border-color:${col};color:${col}">${ch}</span>`;
+}
+function logoHtml(r) {
+  return r.logo ? `<img class="logo" src="${ASSET_BASE}/car_logos/${r.logo}" alt=""/>` : `<span class="logo"></span>`;
+}
+const PREVIEW = new URLSearchParams(location.search).get('preview') === '1';
+const STATE_URL = `${API_BASE}/api/state${PREVIEW ? '?preview=1' : ''}`;
+
+async function fetchState(timeoutMs) {
+  const ac = new AbortController();
+  const tid = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const resp = await fetch(STATE_URL, {cache: 'no-store', signal: ac.signal});
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch (_e) {
+    return null;
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
+function startLoop(onState, onDisconnect, liveMs, retryMs = 350) {
+  let alive = false;
+  async function step() {
+    const st = await fetchState(alive ? 450 : 500);
+    if (st) {
+      alive = true;
+      onState(st);
+      setTimeout(step, liveMs);
+    } else {
+      alive = false;
+      onDisconnect();
+      setTimeout(step, retryMs);
+    }
+  }
+  step();
+}
+
+const el = document.getElementById('wrap');
+function hideOverlay() {
+  el.className = 'wrap hidden';
+}
+function renderState(st) {
+  const lr = st.car_left_right || 0;
+  const showL = [2,4,5].includes(lr), showR = [3,4,6].includes(lr);
+  const twoL = lr === 5 || lr === 4, twoR = lr === 6 || lr === 4;
+  const active = (st.connected && st.is_on_track && (showL || showR || st.rejoin_active)) || PREVIEW;
+  if (!active) { hideOverlay(); return; }
+  el.className = 'wrap visible';
+  const col = (lr === 4 || lr === 5 || lr === 6) ? 'red' : 'amber';
+  const leftHtml = showL ? `<div class="bar ${col}"></div>${twoL ? `<div class="bar sm ${col}"></div>` : ''}` : '';
+  const rightHtml = showR ? `${twoR ? `<div class="bar sm ${col}"></div>` : ''}<div class="bar ${col}"></div>` : '';
+  let mid = '';
+  if (st.rejoin_active || PREVIEW) {
+    const rs = st.rejoin_active ? st.rejoin_status : 'caution';
+    const lbl = rs === 'hold' ? 'HOLD' : (rs === 'caution' ? 'Caution' : 'Clear');
+    const gap = st.rejoin_gap_sec !== null ? st.rejoin_gap_sec.toFixed(1) : (PREVIEW ? '2.4' : '---');
+    mid = `<div class="pill ${rs}"><span>${lbl}</span><span>${gap}</span></div>`;
+  }
+  el.innerHTML = `<div class="side">${leftHtml}</div><div>${mid}</div><div class="side" style="justify-content:flex-end">${rightHtml}</div>`;
+}
+startLoop(renderState, hideOverlay, 60);
+</script></body></html>

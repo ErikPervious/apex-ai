@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from src.audio.player import AudioPlayer
 from src.audio.voice_listener import WakeWordVoiceListener
 from src.input.ptt import capture_next_ptt_binding, format_ptt_binding
-from src.obs.overlay_server import OBS_OVERLAY_SPECS
+from src.obs.overlay_server import OBS_LOCAL_DIR, OBS_OVERLAY_SPECS
 from src.ui.desktop.assets import FONT_FAMILY
 
 if TYPE_CHECKING:
@@ -198,7 +198,7 @@ class SettingsDialog(QDialog):
         obs_port = int(obs_cfg.get("port", 4747))
         obs_top = QHBoxLayout()
         obs_top.setSpacing(8)
-        self.chk_obs = QCheckBox("Ativar servidor local para OBS Browser Source (127.0.0.1)")
+        self.chk_obs = QCheckBox("Ativar servidor local para OBS (127.0.0.1)")
         self.chk_obs.setChecked(bool(obs_cfg.get("enabled", True)))
         obs_top.addWidget(self.chk_obs, 1)
         obs_top.addWidget(self._lbl("Porta:"))
@@ -206,9 +206,26 @@ class SettingsDialog(QDialog):
         self.sp_obs_port.setRange(1024, 65535)
         self.sp_obs_port.setValue(obs_port)
         self.sp_obs_port.setFixedWidth(84)
-        self.sp_obs_port.valueChanged.connect(self._refresh_obs_urls)
+        self.sp_obs_port.valueChanged.connect(self._refresh_obs_targets)
         obs_top.addWidget(self.sp_obs_port)
         lay.addLayout(obs_top)
+
+        obs_mode_row = QHBoxLayout()
+        obs_mode_row.setSpacing(8)
+        obs_mode_row.addWidget(self._lbl("Modo de origem:"))
+        self.cb_obs_source = QComboBox()
+        self.cb_obs_source.addItem("Arquivo local (Recomendado — auto-conecta sem atualizar cache)", "local")
+        self.cb_obs_source.addItem("URL HTTP (127.0.0.1)", "url")
+        self.cb_obs_source.currentIndexChanged.connect(lambda _: self._refresh_obs_targets())
+        obs_mode_row.addWidget(self.cb_obs_source, 1)
+        lay.addLayout(obs_mode_row)
+
+        self.chk_obs_preview = QCheckBox(
+            "Modo Preview no OBS (exibe dados de exemplo agora para posicionar com o iRacing fechado)"
+        )
+        self.chk_obs_preview.setChecked(bool(app.obs_server.preview_mode))
+        self.chk_obs_preview.toggled.connect(app.obs_server.set_preview_mode)
+        lay.addWidget(self.chk_obs_preview)
 
         self._obs_url_edits: dict[str, QLineEdit] = {}
         obs_grid = QGridLayout()
@@ -217,7 +234,7 @@ class SettingsDialog(QDialog):
         for row_idx, (oid, _label, w, h) in enumerate(OBS_OVERLAY_SPECS):
             short_lbl = QLabel(f"{oid.upper()} ({w}×{h})")
             short_lbl.setStyleSheet("color: #dce6f2; font-size: 11px; font-weight: 700;")
-            ed_url = QLineEdit(f"http://127.0.0.1:{obs_port}/overlay/{oid}")
+            ed_url = QLineEdit()
             ed_url.setReadOnly(True)
             ed_url.setStyleSheet(
                 "background: #141b24; color: #7dd3fc; border: 1px solid #263242; "
@@ -237,10 +254,11 @@ class SettingsDialog(QDialog):
             obs_grid.addWidget(ed_url, row_idx, 1)
             obs_grid.addWidget(btn_copy, row_idx, 2)
         lay.addLayout(obs_grid)
+        self._refresh_obs_targets()
         lay.addWidget(
             self._lbl(
-                "No OBS: + → Navegador → cole a URL acima com Largura × Altura indicadas. "
-                "Adicione ?preview=1 para posicionar com o iRacing fechado."
+                "No OBS: + → Navegador → marque 'Arquivo local', cole o caminho acima e use Largura × Altura indicadas. "
+                "Aparece e some sozinho ao abrir/fechar o Apex AI."
             )
         )
 
@@ -328,9 +346,14 @@ class SettingsDialog(QDialog):
         self._ptt_binding = None
         self.lbl_ptt_bind.setText(format_ptt_binding(None))
 
-    def _refresh_obs_urls(self, port: int) -> None:
+    def _refresh_obs_targets(self, *_args) -> None:
+        mode = self.cb_obs_source.currentData()
+        port = int(self.sp_obs_port.value())
         for oid, ed in self._obs_url_edits.items():
-            ed.setText(f"http://127.0.0.1:{port}/overlay/{oid}")
+            if mode == "local":
+                ed.setText(str((OBS_LOCAL_DIR / f"{oid}.html").resolve()))
+            else:
+                ed.setText(f"http://127.0.0.1:{port}/overlay/{oid}")
 
     def _copy_obs_url(self, oid: str, btn: QPushButton) -> None:
         ed = self._obs_url_edits.get(oid)

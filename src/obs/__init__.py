@@ -1,3 +1,8 @@
-from src.obs.overlay_server import OBS_OVERLAY_SPECS, OBSOverlayServer
+from src.obs.overlay_server import (
+    OBS_LOCAL_DIR,
+    OBS_OVERLAY_SPECS,
+    OBSOverlayServer,
+    sync_local_obs_files,
+)
 
-__all__ = ["OBS_OVERLAY_SPECS", "OBSOverlayServer"]
+__all__ = ["OBS_LOCAL_DIR", "OBS_OVERLAY_SPECS", "OBSOverlayServer", "sync_local_obs_files"]

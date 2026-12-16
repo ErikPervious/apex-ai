@@ -7,6 +7,7 @@ import json
 import logging
 from pathlib import Path
 import threading
+import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -19,6 +20,7 @@ logger = logging.getLogger(__name__)
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _FONTS_DIR = _PROJECT_ROOT / "assets" / "fonts"
 _LOGOS_DIR = _PROJECT_ROOT / "assets" / "car_logos"
+OBS_LOCAL_DIR = _PROJECT_ROOT / "obs"
 
 OBS_OVERLAY_SPECS: tuple[tuple[str, str, int, int], ...] = (
     ("standings", "Standings BO2 (Grid + Bandeiras + ±iR)", 650, 318),
@@ -95,6 +97,7 @@ def serialize_obs_state(state: RaceState) -> dict[str, Any]:
         "clutch": round(state.inputs.clutch, 4),
         "steering_rad": round(state.inputs.steering_rad, 4),
         "abs_active": state.incidents.brake_abs_active,
+        "preview": False,
         "standings": [_serialize_rival(r) for r in state.standings],
         "relative": [_serialize_rival(r) for r in state.relative],
     }
@@ -166,41 +169,47 @@ def _build_preview_state() -> dict[str, Any]:
         "clutch": 0.0,
         "steering_rad": -0.26,
         "abs_active": False,
+        "preview": True,
         "standings": rows,
         "relative": rows,
     }
 
 
-_SHARED_CSS = """
-@font-face { font-family: 'Google Sans'; src: url('/assets/fonts/GoogleSans-400.ttf') format('truetype'); font-weight: 400; }
-@font-face { font-family: 'Google Sans'; src: url('/assets/fonts/GoogleSans-500.ttf') format('truetype'); font-weight: 500; }
-@font-face { font-family: 'Google Sans'; src: url('/assets/fonts/GoogleSans-600.ttf') format('truetype'); font-weight: 600; }
-@font-face { font-family: 'Google Sans'; src: url('/assets/fonts/GoogleSans-700.ttf') format('truetype'); font-weight: 700; }
-* { box-sizing: border-box; margin: 0; padding: 0; }
-html, body {
+def _shared_css(asset_base: str = "/assets") -> str:
+    return f"""
+@font-face {{ font-family: 'Google Sans'; src: url('{asset_base}/fonts/GoogleSans-400.ttf') format('truetype'); font-weight: 400; }}
+@font-face {{ font-family: 'Google Sans'; src: url('{asset_base}/fonts/GoogleSans-500.ttf') format('truetype'); font-weight: 500; }}
+@font-face {{ font-family: 'Google Sans'; src: url('{asset_base}/fonts/GoogleSans-600.ttf') format('truetype'); font-weight: 600; }}
+@font-face {{ font-family: 'Google Sans'; src: url('{asset_base}/fonts/GoogleSans-700.ttf') format('truetype'); font-weight: 700; }}
+* {{ box-sizing: border-box; margin: 0; padding: 0; }}
+html, body {{
   width: 100%; height: 100%; overflow: hidden;
   background: transparent !important;
   font-family: 'Google Sans', 'Segoe UI', sans-serif;
   color: #f8fafc;
   -webkit-font-smoothing: antialiased;
-}
-.hidden { opacity: 0; pointer-events: none; transition: opacity 0.2s ease; }
-.visible { opacity: 1; transition: opacity 0.2s ease; }
+}}
+.hidden {{ opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }}
+.visible {{ opacity: 1; transition: opacity 0.14s ease; }}
 """
 
-_SHARED_JS_HELPERS = """
-const LIC_PALETTE = {
+
+def _shared_js_helpers(api_base: str = "", asset_base: str = "/assets") -> str:
+    return f"""
+const API_BASE = '{api_base}';
+const ASSET_BASE = '{asset_base}';
+const LIC_PALETTE = {{
   P: ['#1b1c20','#b8bcc6','#ffffff'],
   A: ['#0a3c8c','#2d84ff','#93c8ff'],
   B: ['#175c1f','#38c242','#9ff5a1'],
   C: ['#665008','#e0b516','#ffe36e'],
   D: ['#7d340a','#eb6d1e','#ffb885'],
   R: ['#6e1111','#e03131','#ff9e9e'],
-};
-const TIRE_MAP = {
+}};
+const TIRE_MAP = {{
   S: ['#ef4444','S'], M: ['#facc15','M'], H: ['#f3f4f6','H'], W: ['#38bdf8','W'], D: ['#ef4444','S']
-};
-function flagSvg(cc) {
+}};
+function flagSvg(cc) {{
   const c = (cc || 'IR').toUpperCase();
   if (c === 'BR') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#009c3b"/><polygon points="12,2 21,8 12,14 3,8" fill="#ffdf00"/><circle cx="12" cy="8" r="3.8" fill="#002776"/><line x1="8.8" y1="7.7" x2="15.2" y2="8.5" stroke="#fff" stroke-width="1"/></svg>`;
   if (c === 'US') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><g fill="#b22234"><rect y="0" width="24" height="2.3"/><rect y="4.6" width="24" height="2.3"/><rect y="9.2" width="24" height="2.3"/><rect y="13.8" width="24" height="2.3"/></g><rect width="10.5" height="9" fill="#0a3161"/></svg>`;
@@ -215,32 +224,63 @@ function flagSvg(cc) {
   if (c === 'PT') return `<svg viewBox="0 0 24 16"><rect width="9.5" height="16" fill="#006600"/><rect x="9.5" width="14.5" height="16" fill="#ff0000"/><circle cx="9.5" cy="8" r="2.8" fill="#ff0"/></svg>`;
   if (c === 'NL') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#ae1c28"/><rect y="5.3" width="24" height="5.4" fill="#fff"/><rect y="10.7" width="24" height="5.3" fill="#21468b"/></svg>`;
   if (c === 'AU' || c === 'NZ') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#00247d"/><rect width="10" height="8" fill="#012169"/><path d="M5,0 V8 M0,4 H10" stroke="#fff" stroke-width="2"/><path d="M5,0 V8 M0,4 H10" stroke="#c8102e" stroke-width="1"/></svg>`;
-  return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#1e293b"/><text x="12" y="11" fill="#cbd5e1" font-size="8" font-weight="700" text-anchor="middle">${c.slice(0,2)}</text></svg>`;
-}
-function licPillHtml(r) {
+  return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#1e293b"/><text x="12" y="11" fill="#cbd5e1" font-size="8" font-weight="700" text-anchor="middle">${{c.slice(0,2)}}</text></svg>`;
+}}
+function licPillHtml(r) {{
   const [bg, brd, fg] = LIC_PALETTE[r.lic_letter] || LIC_PALETTE.R;
   let dTxt = '', dCol = fg;
-  if (r.ir_delta !== null && r.ir_delta !== undefined) {
-    dTxt = r.ir_delta >= 0 ? `+${r.ir_delta}` : `${r.ir_delta}`;
+  if (r.ir_delta !== null && r.ir_delta !== undefined) {{
+    dTxt = r.ir_delta >= 0 ? `+${{r.ir_delta}}` : `${{r.ir_delta}}`;
     dCol = r.ir_delta > 0 ? '#86efac' : (r.ir_delta < 0 ? '#fca5a5' : fg);
-  }
-  return `<div class="pill" style="background:${bg};border-color:${brd};color:${fg}"><span>${r.lic_str}</span><span>${r.ir_k}</span><span style="color:${dCol}">${dTxt}</span></div>`;
-}
-function tireBadgeHtml(tire) {
+  }}
+  return `<div class="pill" style="background:${{bg}};border-color:${{brd}};color:${{fg}}"><span>${{r.lic_str}}</span><span>${{r.ir_k}}</span><span style="color:${{dCol}}">${{dTxt}}</span></div>`;
+}}
+function tireBadgeHtml(tire) {{
   const [col, ch] = TIRE_MAP[tire] || TIRE_MAP.S;
-  return `<span class="tire" style="border-color:${col};color:${col}">${ch}</span>`;
-}
-function logoHtml(r) {
-  return r.logo ? `<img class="logo" src="/assets/car_logos/${r.logo}" alt=""/>` : `<span class="logo"></span>`;
-}
+  return `<span class="tire" style="border-color:${{col}};color:${{col}}">${{ch}}</span>`;
+}}
+function logoHtml(r) {{
+  return r.logo ? `<img class="logo" src="${{ASSET_BASE}}/car_logos/${{r.logo}}" alt=""/>` : `<span class="logo"></span>`;
+}}
 const PREVIEW = new URLSearchParams(location.search).get('preview') === '1';
-const STATE_URL = PREVIEW ? '/api/state?preview=1' : '/api/state';
+const STATE_URL = `${{API_BASE}}/api/state${{PREVIEW ? '?preview=1' : ''}}`;
+
+async function fetchState(timeoutMs) {{
+  const ac = new AbortController();
+  const tid = setTimeout(() => ac.abort(), timeoutMs);
+  try {{
+    const resp = await fetch(STATE_URL, {{cache: 'no-store', signal: ac.signal}});
+    if (!resp.ok) return null;
+    return await resp.json();
+  }} catch (_e) {{
+    return null;
+  }} finally {{
+    clearTimeout(tid);
+  }}
+}}
+
+function startLoop(onState, onDisconnect, liveMs, retryMs = 350) {{
+  let alive = false;
+  async function step() {{
+    const st = await fetchState(alive ? 450 : 500);
+    if (st) {{
+      alive = true;
+      onState(st);
+      setTimeout(step, liveMs);
+    }} else {{
+      alive = false;
+      onDisconnect();
+      setTimeout(step, retryMs);
+    }}
+  }}
+  step();
+}}
 """
 
 
-def _html_standings() -> str:
+def _html_standings(api_base: str = "", asset_base: str = "/assets") -> str:
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
-{_SHARED_CSS}
+{_shared_css(asset_base)}
 #root {{ width: 100%; border-radius: 4px; overflow: hidden; }}
 .top {{ display:flex; align-items:center; justify-content:space-between; background:rgba(12,14,18,0.96); padding:5px 10px; font-size:14px; font-weight:500; }}
 .cls {{ display:flex; align-items:center; background:rgba(16,18,22,0.95); border-top:2px solid #f5f5f5; font-size:12px; }}
@@ -270,7 +310,7 @@ def _html_standings() -> str:
 .tire {{ width:16px; height:16px; border:1.5px solid; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:9px; font-weight:700; }}
 .sep {{ height:14px; background:rgba(18,22,28,0.94); color:#9ca3af; font-size:10px; display:flex; align-items:center; justify-content:center; }}
 </style></head><body><div id="root" class="hidden"></div><script>
-{_SHARED_JS_HELPERS}
+{_shared_js_helpers(api_base, asset_base)}
 function selectRows(all, maxRows) {{
   if (all.length <= maxRows) return all;
   const pIdx = all.findIndex(r => r.is_player);
@@ -282,47 +322,47 @@ function selectRows(all, maxRows) {{
   if (e > all.length) {{ e = all.length; s = Math.max(3, e - rem); }}
   return [...top, {{sep:true}}, ...all.slice(s, e)];
 }}
-async function tick() {{
-  try {{
-    const st = await (await fetch(STATE_URL, {{cache:'no-store'}})).json();
-    const root = document.getElementById('root');
-    if ((!st.connected && !PREVIEW) || !st.standings.length) {{
-      root.className = 'hidden'; return;
-    }}
-    root.className = 'visible';
-    const lapTxt = st.laps_total ? `Lap ${{st.lap}}/~${{st.laps_total}}` : `Lap ${{st.lap}}`;
-    const clsName = st.standings[0]?.class_name || 'Class';
-    const player = st.standings.find(r => r.is_player);
-    const pLast = player?.last_sec;
-    const rows = selectRows(st.standings, 10);
-    let html = `<div class="top"><span>${{st.session_type}}</span><span>${{lapTxt}}</span><span>${{st.time_str}}</span></div>`;
-    html += `<div class="cls"><span class="cls-tag">${{clsName}}</span><span class="cls-meta"><span class="sof-box">SOF</span><span>${{st.sof_k}}</span><span>· ${{st.total_cars}}</span></span><div class="hdr-cols"><span style="width:42px">GAP</span><span style="width:64px">LAST</span><span style="width:44px">DELTA</span><span style="width:44px">STINT</span></div></div>`;
-    let ri = 0;
-    for (const r of rows) {{
-      if (r.sep) {{ html += `<div class="sep">· · ·</div>`; continue; }}
-      const cls = r.is_player ? 'player' : (ri % 2 === 0 ? 'even' : 'odd');
-      ri++;
-      const chg = r.pos_delta > 0 ? `<span class="c-chg chg-up">▲${{r.pos_delta}}</span>` : (r.pos_delta < 0 ? `<span class="c-chg chg-dn">▼${{Math.abs(r.pos_delta)}}</span>` : `<span class="c-chg"></span>`);
-      const gap = r.pos === 1 ? `L${{r.lap || st.lap}}` : (r.gap_leader !== null ? r.gap_leader.toFixed(1) : '-');
-      let dHtml = '';
-      if (!r.is_player && pLast && r.last_sec) {{
-        const diff = r.last_sec - pLast;
-        const dc = diff >= 0 ? '#4ade80' : '#f87171';
-        dHtml = `<span style="color:${{dc}}">${{diff >= 0 ? '+' : ''}}${{diff.toFixed(1)}}</span>`;
-      }}
-      const stint = r.towing ? `<span style="background:#7f1d1d;color:#fecaca;padding:0 3px;border-radius:2px;font-size:10px">TOW</span>` : (r.in_pit ? `<span style="background:#78350f;color:#fde68a;padding:0 3px;border-radius:2px;font-size:10px">PIT</span>` : `${{tireBadgeHtml(r.tire)}}<span>L${{r.stint}}</span>`);
-      html += `<div class="row ${{cls}}"><span class="c-pos">${{r.pos}}</span>${{chg}}<span class="c-num">#${{r.num}}</span><span class="c-flg">${{flagSvg(r.cc)}}</span><span class="c-name">${{r.name}}</span>${{logoHtml(r)}}${{licPillHtml(r)}}<span class="c-gap">${{gap}}</span><span class="c-last">${{r.last}}</span><span class="c-delta">${{dHtml}}</span><span class="c-stint">${{stint}}</span></div>`;
-    }}
-    root.innerHTML = html;
-  }} catch (e) {{}}
+const root = document.getElementById('root');
+function hideOverlay() {{
+  root.className = 'hidden';
 }}
-setInterval(tick, 250); tick();
+function renderState(st) {{
+  if ((!st.connected && !PREVIEW) || !st.standings.length) {{
+    hideOverlay(); return;
+  }}
+  root.className = 'visible';
+  const lapTxt = st.laps_total ? `Lap ${{st.lap}}/~${{st.laps_total}}` : `Lap ${{st.lap}}`;
+  const clsName = st.standings[0]?.class_name || 'Class';
+  const player = st.standings.find(r => r.is_player);
+  const pLast = player?.last_sec;
+  const rows = selectRows(st.standings, 10);
+  let html = `<div class="top"><span>${{st.session_type}}</span><span>${{lapTxt}}</span><span>${{st.time_str}}</span></div>`;
+  html += `<div class="cls"><span class="cls-tag">${{clsName}}</span><span class="cls-meta"><span class="sof-box">SOF</span><span>${{st.sof_k}}</span><span>· ${{st.total_cars}}</span></span><div class="hdr-cols"><span style="width:42px">GAP</span><span style="width:64px">LAST</span><span style="width:44px">DELTA</span><span style="width:44px">STINT</span></div></div>`;
+  let ri = 0;
+  for (const r of rows) {{
+    if (r.sep) {{ html += `<div class="sep">· · ·</div>`; continue; }}
+    const cls = r.is_player ? 'player' : (ri % 2 === 0 ? 'even' : 'odd');
+    ri++;
+    const chg = r.pos_delta > 0 ? `<span class="c-chg chg-up">▲${{r.pos_delta}}</span>` : (r.pos_delta < 0 ? `<span class="c-chg chg-dn">▼${{Math.abs(r.pos_delta)}}</span>` : `<span class="c-chg"></span>`);
+    const gap = r.pos === 1 ? `L${{r.lap || st.lap}}` : (r.gap_leader !== null ? r.gap_leader.toFixed(1) : '-');
+    let dHtml = '';
+    if (!r.is_player && pLast && r.last_sec) {{
+      const diff = r.last_sec - pLast;
+      const dc = diff >= 0 ? '#4ade80' : '#f87171';
+      dHtml = `<span style="color:${{dc}}">${{diff >= 0 ? '+' : ''}}${{diff.toFixed(1)}}</span>`;
+    }}
+    const stint = r.towing ? `<span style="background:#7f1d1d;color:#fecaca;padding:0 3px;border-radius:2px;font-size:10px">TOW</span>` : (r.in_pit ? `<span style="background:#78350f;color:#fde68a;padding:0 3px;border-radius:2px;font-size:10px">PIT</span>` : `${{tireBadgeHtml(r.tire)}}<span>L${{r.stint}}</span>`);
+    html += `<div class="row ${{cls}}"><span class="c-pos">${{r.pos}}</span>${{chg}}<span class="c-num">#${{r.num}}</span><span class="c-flg">${{flagSvg(r.cc)}}</span><span class="c-name">${{r.name}}</span>${{logoHtml(r)}}${{licPillHtml(r)}}<span class="c-gap">${{gap}}</span><span class="c-last">${{r.last}}</span><span class="c-delta">${{dHtml}}</span><span class="c-stint">${{stint}}</span></div>`;
+  }}
+  root.innerHTML = html;
+}}
+startLoop(renderState, hideOverlay, 250);
 </script></body></html>"""
 
 
-def _html_relative() -> str:
+def _html_relative(api_base: str = "", asset_base: str = "/assets") -> str:
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
-{_SHARED_CSS}
+{_shared_css(asset_base)}
 #root {{ width: 100%; border-radius: 4px; overflow: hidden; }}
 .hdr, .ftr {{ display:flex; align-items:center; justify-content:space-between; background:rgba(14,16,20,0.96); padding:4px 10px; font-size:12px; font-weight:500; }}
 .row {{ display:flex; align-items:center; height:24px; border-bottom:1px solid rgba(80,86,96,0.62); font-size:13px; }}
@@ -341,43 +381,43 @@ def _html_relative() -> str:
 .c-gap {{ width:42px; text-align:right; padding-right:8px; font-size:12px; font-weight:500; }}
 .tire {{ width:16px; height:16px; border:1.5px solid; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:9px; font-weight:700; }}
 </style></head><body><div id="root" class="hidden"></div><script>
-{_SHARED_JS_HELPERS}
-async function tick() {{
-  try {{
-    const st = await (await fetch(STATE_URL, {{cache:'no-store'}})).json();
-    const root = document.getElementById('root');
-    if ((!st.connected && !PREVIEW) || !st.relative.length) {{
-      root.className = 'hidden'; return;
-    }}
-    root.className = 'visible';
-    const now = new Date();
-    const hhmm = `${{String(now.getHours()).padStart(2,'0')}}:${{String(now.getMinutes()).padStart(2,'0')}}`;
-    const incLim = st.inc_limit ? st.inc_limit : '∞';
-    const pIdx = st.relative.findIndex(r => r.is_player);
-    const center = pIdx >= 0 ? pIdx : Math.floor(st.relative.length / 2);
-    const win = st.relative.slice(Math.max(0, center - 4), Math.min(st.relative.length, center + 5));
-    let html = `<div class="hdr"><span>PISTA ${{st.track_temp_c}}°C</span><span>SOF ${{st.sof_k}}</span><span>×${{st.inc}}/${{incLim}}</span><span>${{hhmm}}</span></div>`;
-    win.forEach((r, idx) => {{
-      const cls = r.is_player ? 'player' : (idx % 2 === 0 ? 'even' : 'odd');
-      const txtCol = r.is_player ? '#ffffff' : (r.in_pit ? '#9ca3af' : (r.lap_rel > 0 ? '#f87171' : (r.lap_rel < 0 ? '#60a5fa' : '#f8fafc')));
-      const gap = r.is_player ? '' : (r.gap_player !== null ? Math.abs(r.gap_player).toFixed(1) : '-');
-      html += `<div class="row ${{cls}}" style="color:${{txtCol}}"><span class="c-pos">${{r.pos}}</span><span class="c-num">#${{r.num}}</span><span class="c-flg">${{flagSvg(r.cc)}}</span><span class="c-name">${{r.name}}</span>${{logoHtml(r)}}${{licPillHtml(r)}}<span class="c-last">${{r.last}}</span><span class="c-tire">${{tireBadgeHtml(r.tire)}}</span><span class="c-gap">${{gap}}</span></div>`;
-    }});
-    const lapTxt = st.laps_total ? `Lap ${{st.lap}}/~${{st.laps_total}}` : `Lap ${{st.lap}}`;
-    html += `<div class="ftr"><span>${{st.session_type}}</span><span>· ${{st.total_cars}}</span><span>${{lapTxt}}</span><span>${{st.time_str}}</span></div>`;
-    root.innerHTML = html;
-  }} catch (e) {{}}
+{_shared_js_helpers(api_base, asset_base)}
+const root = document.getElementById('root');
+function hideOverlay() {{
+  root.className = 'hidden';
 }}
-setInterval(tick, 200); tick();
+function renderState(st) {{
+  if ((!st.connected && !PREVIEW) || !st.relative.length) {{
+    hideOverlay(); return;
+  }}
+  root.className = 'visible';
+  const now = new Date();
+  const hhmm = `${{String(now.getHours()).padStart(2,'0')}}:${{String(now.getMinutes()).padStart(2,'0')}}`;
+  const incLim = st.inc_limit ? st.inc_limit : '∞';
+  const pIdx = st.relative.findIndex(r => r.is_player);
+  const center = pIdx >= 0 ? pIdx : Math.floor(st.relative.length / 2);
+  const win = st.relative.slice(Math.max(0, center - 4), Math.min(st.relative.length, center + 5));
+  let html = `<div class="hdr"><span>PISTA ${{st.track_temp_c}}°C</span><span>SOF ${{st.sof_k}}</span><span>×${{st.inc}}/${{incLim}}</span><span>${{hhmm}}</span></div>`;
+  win.forEach((r, idx) => {{
+    const cls = r.is_player ? 'player' : (idx % 2 === 0 ? 'even' : 'odd');
+    const txtCol = r.is_player ? '#ffffff' : (r.in_pit ? '#9ca3af' : (r.lap_rel > 0 ? '#f87171' : (r.lap_rel < 0 ? '#60a5fa' : '#f8fafc')));
+    const gap = r.is_player ? '' : (r.gap_player !== null ? Math.abs(r.gap_player).toFixed(1) : '-');
+    html += `<div class="row ${{cls}}" style="color:${{txtCol}}"><span class="c-pos">${{r.pos}}</span><span class="c-num">#${{r.num}}</span><span class="c-flg">${{flagSvg(r.cc)}}</span><span class="c-name">${{r.name}}</span>${{logoHtml(r)}}${{licPillHtml(r)}}<span class="c-last">${{r.last}}</span><span class="c-tire">${{tireBadgeHtml(r.tire)}}</span><span class="c-gap">${{gap}}</span></div>`;
+  }});
+  const lapTxt = st.laps_total ? `Lap ${{st.lap}}/~${{st.laps_total}}` : `Lap ${{st.lap}}`;
+  html += `<div class="ftr"><span>${{st.session_type}}</span><span>· ${{st.total_cars}}</span><span>${{lapTxt}}</span><span>${{st.time_str}}</span></div>`;
+  root.innerHTML = html;
+}}
+startLoop(renderState, hideOverlay, 200);
 </script></body></html>"""
 
 
-def _html_inputs() -> str:
+def _html_inputs(api_base: str = "", asset_base: str = "/assets") -> str:
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
-{_SHARED_CSS}
+{_shared_css(asset_base)}
 canvas {{ width: 100%; height: 100%; display: block; }}
 </style></head><body><canvas id="cv"></canvas><script>
-{_SHARED_JS_HELPERS}
+{_shared_js_helpers(api_base, asset_base)}
 const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d');
 const samples = [];
@@ -524,28 +564,31 @@ function seedPreviewSamples() {{
   }}
 }}
 
-async function poll() {{
-  try {{
-    cur = await (await fetch(STATE_URL, {{cache:'no-store'}})).json();
-    if (cur && (cur.connected || PREVIEW)) {{
-      if (PREVIEW && samples.length === 0) seedPreviewSamples();
-      samples.push({{t: cur.throttle, b: cur.brake, c: cur.clutch, abs: cur.abs_active}});
-      if (samples.length > MAX_S) samples.shift();
-    }} else {{
-      samples.length = 0;
-    }}
-    draw();
-  }} catch (e) {{}}
+function onState(st) {{
+  cur = st;
+  if (cur && (cur.connected || PREVIEW)) {{
+    if ((PREVIEW || cur.preview) && samples.length === 0) seedPreviewSamples();
+    samples.push({{t: cur.throttle, b: cur.brake, c: cur.clutch, abs: cur.abs_active}});
+    if (samples.length > MAX_S) samples.shift();
+  }} else {{
+    samples.length = 0;
+  }}
+  draw();
+}}
+function onDisconnect() {{
+  cur = null;
+  samples.length = 0;
+  draw();
 }}
 window.addEventListener('resize', draw);
 new ResizeObserver(draw).observe(cv);
-setInterval(poll, 33); poll();
+startLoop(onState, onDisconnect, 33);
 </script></body></html>"""
 
 
-def _html_spotter() -> str:
+def _html_spotter(api_base: str = "", asset_base: str = "/assets") -> str:
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
-{_SHARED_CSS}
+{_shared_css(asset_base)}
 .wrap {{ width:100%; height:100%; display:flex; align-items:center; justify-content:space-between; padding:4px 8px; }}
 .side {{ display:flex; gap:4px; align-items:center; height:100%; min-width:34px; }}
 .bar {{ width:11px; height:92%; border-radius:6px; border:2px solid #0b0e14; }}
@@ -557,31 +600,31 @@ def _html_spotter() -> str:
 .pill.caution {{ background:#facc15; color:#111; }}
 .pill.clear {{ background:#4ade80; color:#111; }}
 </style></head><body><div id="wrap" class="wrap hidden"></div><script>
-{_SHARED_JS_HELPERS}
-async function tick() {{
-  try {{
-    const st = await (await fetch(STATE_URL, {{cache:'no-store'}})).json();
-    const el = document.getElementById('wrap');
-    const lr = st.car_left_right || 0;
-    const showL = [2,4,5].includes(lr), showR = [3,4,6].includes(lr);
-    const twoL = lr === 5 || lr === 4, twoR = lr === 6 || lr === 4;
-    const active = (st.connected && st.is_on_track && (showL || showR || st.rejoin_active)) || PREVIEW;
-    if (!active) {{ el.className = 'wrap hidden'; return; }}
-    el.className = 'wrap visible';
-    const col = (lr === 4 || lr === 5 || lr === 6) ? 'red' : 'amber';
-    const leftHtml = showL ? `<div class="bar ${{col}}"></div>${{twoL ? `<div class="bar sm ${{col}}"></div>` : ''}}` : '';
-    const rightHtml = showR ? `${{twoR ? `<div class="bar sm ${{col}}"></div>` : ''}}<div class="bar ${{col}}"></div>` : '';
-    let mid = '';
-    if (st.rejoin_active || PREVIEW) {{
-      const rs = st.rejoin_active ? st.rejoin_status : 'caution';
-      const lbl = rs === 'hold' ? 'HOLD' : (rs === 'caution' ? 'Caution' : 'Clear');
-      const gap = st.rejoin_gap_sec !== null ? st.rejoin_gap_sec.toFixed(1) : (PREVIEW ? '2.4' : '---');
-      mid = `<div class="pill ${{rs}}"><span>${{lbl}}</span><span>${{gap}}</span></div>`;
-    }}
-    el.innerHTML = `<div class="side">${{leftHtml}}</div><div>${{mid}}</div><div class="side" style="justify-content:flex-end">${{rightHtml}}</div>`;
-  }} catch (e) {{}}
+{_shared_js_helpers(api_base, asset_base)}
+const el = document.getElementById('wrap');
+function hideOverlay() {{
+  el.className = 'wrap hidden';
 }}
-setInterval(tick, 60); tick();
+function renderState(st) {{
+  const lr = st.car_left_right || 0;
+  const showL = [2,4,5].includes(lr), showR = [3,4,6].includes(lr);
+  const twoL = lr === 5 || lr === 4, twoR = lr === 6 || lr === 4;
+  const active = (st.connected && st.is_on_track && (showL || showR || st.rejoin_active)) || PREVIEW;
+  if (!active) {{ hideOverlay(); return; }}
+  el.className = 'wrap visible';
+  const col = (lr === 4 || lr === 5 || lr === 6) ? 'red' : 'amber';
+  const leftHtml = showL ? `<div class="bar ${{col}}"></div>${{twoL ? `<div class="bar sm ${{col}}"></div>` : ''}}` : '';
+  const rightHtml = showR ? `${{twoR ? `<div class="bar sm ${{col}}"></div>` : ''}}<div class="bar ${{col}}"></div>` : '';
+  let mid = '';
+  if (st.rejoin_active || PREVIEW) {{
+    const rs = st.rejoin_active ? st.rejoin_status : 'caution';
+    const lbl = rs === 'hold' ? 'HOLD' : (rs === 'caution' ? 'Caution' : 'Clear');
+    const gap = st.rejoin_gap_sec !== null ? st.rejoin_gap_sec.toFixed(1) : (PREVIEW ? '2.4' : '---');
+    mid = `<div class="pill ${{rs}}"><span>${{lbl}}</span><span>${{gap}}</span></div>`;
+  }}
+  el.innerHTML = `<div class="side">${{leftHtml}}</div><div>${{mid}}</div><div class="side" style="justify-content:flex-end">${{rightHtml}}</div>`;
+}}
+startLoop(renderState, hideOverlay, 60);
 </script></body></html>"""
 
 
@@ -600,6 +643,33 @@ def _html_index(port: int) -> str:
     )
 
 
+_OVERLAY_RENDERERS: dict[str, Callable[[str, str], str]] = {
+    "standings": _html_standings,
+    "relative": _html_relative,
+    "inputs": _html_inputs,
+    "spotter": _html_spotter,
+}
+
+
+def sync_local_obs_files(
+    host: str = "127.0.0.1",
+    port: int = 4747,
+    target_dir: Path | None = None,
+) -> dict[str, Path]:
+    """Gera arquivos HTML locais (obs/*.html) que auto-conectam no servidor sem precisar atualizar cache no OBS."""
+    out_dir = target_dir or OBS_LOCAL_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    api_base = f"http://{host}:{int(port)}"
+    paths: dict[str, Path] = {}
+    for oid, renderer in _OVERLAY_RENDERERS.items():
+        html = renderer(api_base, "../assets")
+        fpath = out_dir / f"{oid}.html"
+        if not fpath.exists() or fpath.read_text(encoding="utf-8") != html:
+            fpath.write_text(html, encoding="utf-8")
+        paths[oid] = fpath
+    return paths
+
+
 class OBSOverlayServer:
     """Micro-servidor HTTP local leve (127.0.0.1) para OBS Studio Browser Source."""
 
@@ -608,10 +678,15 @@ class OBSOverlayServer:
         get_state: Callable[[], RaceState],
         host: str = "127.0.0.1",
         port: int = 4747,
+        local_dir: Path | None = OBS_LOCAL_DIR,
     ) -> None:
         self._get_state = get_state
         self.host = host
         self.port = int(port)
+        self.local_dir = local_dir
+        self.preview_mode = False
+        self._stopping = False
+        self._last_client_ts = 0.0
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -619,12 +694,26 @@ class OBSOverlayServer:
     def is_running(self) -> bool:
         return self._server is not None and self._thread is not None and self._thread.is_alive()
 
+    def set_preview_mode(self, enabled: bool) -> None:
+        self.preview_mode = bool(enabled)
+
     def get_overlay_url(self, overlay_id: str) -> str:
         return f"http://{self.host}:{self.port}/overlay/{overlay_id}"
 
-    def start(self) -> bool:
+    def get_local_overlay_path(self, overlay_id: str) -> Path:
+        base = self.local_dir or OBS_LOCAL_DIR
+        return base / f"{overlay_id}.html"
+
+    def start(self, sync_files: bool = True) -> bool:
         if self.is_running:
             return True
+        self._stopping = False
+        if sync_files and self.local_dir is not None:
+            try:
+                sync_local_obs_files(host=self.host, port=self.port, target_dir=self.local_dir)
+            except Exception as exc:
+                logger.warning("Nao foi possivel gerar arquivos locais OBS: %s", exc)
+        owner = self
         get_state = self._get_state
         port = self.port
 
@@ -632,21 +721,37 @@ class OBSOverlayServer:
             def log_message(self, _format: str, *_args: Any) -> None:
                 return
 
+            def _write_cors_headers(self) -> None:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "*")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+
             def _send_bytes(self, body: bytes, content_type: str, status: int = HTTPStatus.OK) -> None:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self._write_cors_headers()
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_OPTIONS(self) -> None:
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self._write_cors_headers()
+                self.end_headers()
 
             def do_GET(self) -> None:
                 parsed = urlparse(self.path)
                 path = parsed.path
                 if path == "/api/state":
+                    owner._last_client_ts = time.monotonic()
+                    if owner._stopping:
+                        payload = json.dumps(serialize_obs_state(RaceState(connected=False)), ensure_ascii=False).encode("utf-8")
+                        self._send_bytes(payload, "application/json; charset=utf-8")
+                        return
                     qs = parse_qs(parsed.query)
-                    want_preview = qs.get("preview", ["0"])[0] == "1"
+                    want_preview = owner.preview_mode or qs.get("preview", ["0"])[0] == "1"
                     cur_state = get_state()
                     data = (
                         _build_preview_state()
@@ -659,18 +764,12 @@ class OBSOverlayServer:
                 if path == "/" or path == "/index.html":
                     self._send_bytes(_html_index(port).encode("utf-8"), "text/html; charset=utf-8")
                     return
-                if path == "/overlay/standings":
-                    self._send_bytes(_html_standings().encode("utf-8"), "text/html; charset=utf-8")
-                    return
-                if path == "/overlay/relative":
-                    self._send_bytes(_html_relative().encode("utf-8"), "text/html; charset=utf-8")
-                    return
-                if path == "/overlay/inputs":
-                    self._send_bytes(_html_inputs().encode("utf-8"), "text/html; charset=utf-8")
-                    return
-                if path == "/overlay/spotter":
-                    self._send_bytes(_html_spotter().encode("utf-8"), "text/html; charset=utf-8")
-                    return
+                if path.startswith("/overlay/"):
+                    oid = path[len("/overlay/"):]
+                    renderer = _OVERLAY_RENDERERS.get(oid)
+                    if renderer is not None:
+                        self._send_bytes(renderer("", "/assets").encode("utf-8"), "text/html; charset=utf-8")
+                        return
                 if path.startswith("/assets/car_logos/"):
                     fname = Path(path).name
                     fpath = (_LOGOS_DIR / fname).resolve()
@@ -700,7 +799,10 @@ class OBSOverlayServer:
             self._thread = None
             return False
 
-    def stop(self) -> None:
+    def stop(self, grace_sec: float = 0.28) -> None:
+        self._stopping = True
+        if self._server is not None and grace_sec > 0 and (time.monotonic() - self._last_client_ts) < 2.0:
+            time.sleep(min(0.4, grace_sec))
         if self._server is not None:
             try:
                 self._server.shutdown()

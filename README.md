@@ -52,6 +52,7 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
 │   └── fonts/              # Google Sans (SIL OFL)
 ├── config/
 │   └── settings.yaml       # Preferências de telemetria, áudio, voz, regras e overlays
+├── obs/                    # Arquivos HTML locais para OBS Studio (auto-conectam sem atualizar cache)
 ├── src/
 │   ├── actions/            # PitController (BroadcastMsg) e CommandRouter (pt-BR)
 │   ├── ai/                 # RaceStrategist (Gemini + fallback local)
@@ -91,12 +92,11 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
   .\.venv\Scripts\python.exe -m src.main --mode mock
   ```
 * **Overlays no Monitor 1:** clique em **Overlays** no topo do painel (ou em Configurações) para ativar individualmente cada overlay, destravar para posicionar sobre o jogo e travar novamente em modo *click-through*.
-* **OBS Studio (Browser Source transparente sobre Captura de Jogo):** com o Apex AI aberto, o micro-servidor local (`127.0.0.1:4747`) serve os 4 overlays com transparência nativa (as URLs e botões de copiar também ficam em **Configurações → OBS Studio**):
-  * **Standings BO2** (`650 × 318`): `http://127.0.0.1:4747/overlay/standings`
-  * **Relative BO2** (`530 × 276`): `http://127.0.0.1:4747/overlay/relative`
-  * **Inputs 60 Hz** (`540 × 116`): `http://127.0.0.1:4747/overlay/inputs`
-  * **Spotter + Rejoin** (`480 × 78`): `http://127.0.0.1:4747/overlay/spotter`
-  * *Dica:* adicione `?preview=1` no final da URL enquanto estiver posicionando as fontes no OBS com o iRacing fechado, e remova ao terminar para ocultar automaticamente fora de sessão.
+* **OBS Studio (Browser Source transparente sobre Captura de Jogo):** adicione uma fonte **Navegador**, marque **Arquivo local** e aponte para os arquivos em `obs/` (você pode copiar os caminhos e ativar o **Modo Preview no OBS** em **Configurações → OBS Studio**). Usando **Arquivo local**, o OBS carrega mesmo com o Apex AI fechado e os overlays aparecem/somem automaticamente em menos de 0,5 s sem nunca precisar atualizar o cache:
+  * **Standings BO2** (`650 × 318`): `obs/standings.html` (ou `http://127.0.0.1:4747/overlay/standings`)
+  * **Relative BO2** (`530 × 276`): `obs/relative.html` (ou `http://127.0.0.1:4747/overlay/relative`)
+  * **Inputs 60 Hz** (`540 × 116`): `obs/inputs.html` (ou `http://127.0.0.1:4747/overlay/inputs`)
+  * **Spotter + Rejoin** (`480 × 78`): `obs/spotter.html` (ou `http://127.0.0.1:4747/overlay/spotter`)
 
 ## Testes
 

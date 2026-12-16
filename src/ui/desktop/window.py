@@ -792,7 +792,9 @@ class PitWallWindow(QMainWindow):
                 )
 
     def closeEvent(self, event) -> None:
+        self._timer.stop()
         self._fast_inputs_timer.stop()
+        self.app.unregister_overlay_callback(self._on_overlays_config_updated)
         self.overlays.close_all()
         super().closeEvent(event)
 
@@ -1228,13 +1230,18 @@ class PitWallWindow(QMainWindow):
                     lbl.setStyleSheet(f"color: #5b6778; font-size: {px(10)}px; font-weight: 600; border: none; background: transparent;")
 
 
-def run_desktop_app(app: RaceEngineerApp) -> int:
-    """Inicia a janela nativa PySide6 (consumo minimo de RAM, sem navegador)."""
+def run_desktop_app(app: RaceEngineerApp, on_ready=None) -> int:
+    """Inicia a janela nativa PySide6 (inicializa Qt6/COM STA antes das threads de audio/telemetria)."""
     qt_app = QApplication.instance() or QApplication(sys.argv)
     fam = load_app_fonts()
     qt_app.setFont(QFont(fam, 9))
+    if on_ready is not None:
+        on_ready()
     win = PitWallWindow(app)
     win.show()
     win.raise_()
     win.activateWindow()
-    return qt_app.exec()
+    try:
+        return qt_app.exec()
+    finally:
+        app.stop()

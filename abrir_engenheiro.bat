@@ -140,7 +140,8 @@ if "%CHECK_ONLY%"=="1" exit /b 0
 
 echo Iniciando Apex AI em modo %MODE%...
 echo.
-".venv\Scripts\python.exe" -m src.main --mode %MODE% %EXTRA_ARGS%
+set "PYTHONFAULTHANDLER=1"
+".venv\Scripts\python.exe" -X faulthandler -m src.main --mode %MODE% %EXTRA_ARGS%
 set "EXIT_CODE=%errorlevel%"
 if not "%EXIT_CODE%"=="0" (
     echo.

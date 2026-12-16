@@ -232,6 +232,12 @@ class RaceEngineerApp:
     def register_overlay_callback(self, cb: Any) -> None:
         self._overlay_callbacks.append(cb)
 
+    def unregister_overlay_callback(self, cb: Any) -> None:
+        try:
+            self._overlay_callbacks.remove(cb)
+        except ValueError:
+            pass
+
     def get_public_settings(self) -> dict[str, Any]:
         ov_raw = self.settings.get("overlays") if isinstance(self.settings.get("overlays"), dict) else {}
         return {
@@ -602,29 +608,32 @@ def main() -> None:
         dry_run_audio=args.dry_run_audio,
         enable_voice=False if (one_shot or args.no_voice) else None,
     )
-    app.start(enable_hotkeys=not one_shot)
 
+    if not one_shot and not args.no_ui:
+        try:
+            from src.ui.desktop.window import run_desktop_app
+        except ModuleNotFoundError as exc:
+            print(
+                f"[ERRO] Dependencia nao encontrada ({exc}).\n"
+                "Use o Python do ambiente virtual: .\\.venv\\Scripts\\python.exe -m src.main --mode auto\n"
+                "Ou abra clicando duas vezes em abrir_engenheiro.bat"
+            )
+            return
+
+        print("Abrindo Painel Secundario do Engenheiro (App Desktop Nativo)...", flush=True)
+        try:
+            run_desktop_app(app, on_ready=lambda: app.start(enable_hotkeys=True))
+        finally:
+            app.stop()
+        return
+
+    app.start(enable_hotkeys=not one_shot)
     time.sleep(0.25)
 
     try:
         if args.ask:
             app.handle_command(args.ask)
             app.audio.wait_until_idle(timeout=20.0)
-            return
-
-        if not args.no_ui:
-            try:
-                from src.ui.desktop.window import run_desktop_app
-            except ModuleNotFoundError as exc:
-                print(
-                    f"[ERRO] Dependencia nao encontrada ({exc}).\n"
-                    "Use o Python do ambiente virtual: .\\.venv\\Scripts\\python.exe -m src.main --mode auto\n"
-                    "Ou abra clicando duas vezes em abrir_engenheiro.bat"
-                )
-                return
-
-            print("Abrindo Painel Secundario do Engenheiro (App Desktop Nativo)...", flush=True)
-            run_desktop_app(app)
             return
 
         voice_info = (

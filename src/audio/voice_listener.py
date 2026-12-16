@@ -11,6 +11,8 @@ import unicodedata
 
 import numpy as np
 
+from src.audio.player import PORTAUDIO_LOCK
+
 try:
     import sounddevice as sd
 except ImportError:  # pragma: no cover
@@ -76,7 +78,9 @@ class WakeWordVoiceListener:
         if sd is None:
             return []
         devices = []
-        for idx, dev in enumerate(sd.query_devices()):
+        with PORTAUDIO_LOCK:
+            raw_devices = list(sd.query_devices())
+        for idx, dev in enumerate(raw_devices):
             if dev.get("max_input_channels", 0) > 0:
                 devices.append(
                     {
@@ -214,79 +218,89 @@ class WakeWordVoiceListener:
         silence_limit = int(0.80 / block_sec)
         max_ptt_blocks = int(12.0 / block_sec)
 
+        stream = None
         try:
-            with sd.InputStream(
-                samplerate=self.sample_rate,
-                channels=1,
-                dtype="int16",
-                blocksize=blocksize,
-                device=self.mic_device,
-            ) as stream:
-                self._restore_idle_status()
-                while not self._stop_event.is_set():
-                    data, _ = stream.read(blocksize)
-                    if self.should_listen is not None and not self.should_listen():
-                        self._last_rms = 0.0
-                        is_recording = False
-                        recording_chunks = []
-                        pre_buffer.clear()
-                        with self._ptt_lock:
-                            self._ptt_active = False
-                            self._ptt_chunks = []
-                        continue
-
-                    pcm = data.reshape(-1)
-                    rms = float(np.sqrt(np.mean((pcm.astype(np.float32) / 32768.0) ** 2)))
-                    self._last_rms = rms
-                    raw = pcm.tobytes()
-
+            with PORTAUDIO_LOCK:
+                stream = sd.InputStream(
+                    samplerate=self.sample_rate,
+                    channels=1,
+                    dtype="int16",
+                    blocksize=blocksize,
+                    device=self.mic_device,
+                )
+                stream.start()
+            self._restore_idle_status()
+            while not self._stop_event.is_set():
+                data, _ = stream.read(blocksize)
+                if self.should_listen is not None and not self.should_listen():
+                    self._last_rms = 0.0
+                    is_recording = False
+                    recording_chunks = []
+                    pre_buffer.clear()
                     with self._ptt_lock:
-                        ptt_now = self._ptt_active
-                        if ptt_now:
-                            if not self._ptt_chunks and pre_buffer:
-                                self._ptt_chunks.extend(list(pre_buffer)[-2:])
-                            if len(self._ptt_chunks) < max_ptt_blocks:
-                                self._ptt_chunks.append(raw)
+                        self._ptt_active = False
+                        self._ptt_chunks = []
+                    continue
 
+                pcm = data.reshape(-1)
+                rms = float(np.sqrt(np.mean((pcm.astype(np.float32) / 32768.0) ** 2)))
+                self._last_rms = rms
+                raw = pcm.tobytes()
+
+                with self._ptt_lock:
+                    ptt_now = self._ptt_active
                     if ptt_now:
+                        if not self._ptt_chunks and pre_buffer:
+                            self._ptt_chunks.extend(list(pre_buffer)[-2:])
+                        if len(self._ptt_chunks) < max_ptt_blocks:
+                            self._ptt_chunks.append(raw)
+
+                if ptt_now:
+                    is_recording = False
+                    recording_chunks = []
+                    pre_buffer.clear()
+                    continue
+
+                if self.mode == "ptt":
+                    pre_buffer.append(raw)
+                    continue
+
+                if not is_recording:
+                    pre_buffer.append(raw)
+                    if rms >= self.energy_threshold:
+                        is_recording = True
+                        silence_blocks = 0
+                        recording_chunks = list(pre_buffer)
+                        self._set_status("hearing", "Captando voz...")
+                else:
+                    recording_chunks.append(raw)
+                    if rms < self.energy_threshold * 0.75:
+                        silence_blocks += 1
+                    else:
+                        silence_blocks = 0
+
+                    if silence_blocks >= silence_limit or len(recording_chunks) >= max_blocks:
+                        utterance = b"".join(recording_chunks)
                         is_recording = False
                         recording_chunks = []
                         pre_buffer.clear()
-                        continue
-
-                    if self.mode == "ptt":
-                        pre_buffer.append(raw)
-                        continue
-
-                    if not is_recording:
-                        pre_buffer.append(raw)
-                        if rms >= self.energy_threshold:
-                            is_recording = True
-                            silence_blocks = 0
-                            recording_chunks = list(pre_buffer)
-                            self._set_status("hearing", "Captando voz...")
-                    else:
-                        recording_chunks.append(raw)
-                        if rms < self.energy_threshold * 0.75:
-                            silence_blocks += 1
+                        if len(utterance) >= self.sample_rate * 2 * 0.35:
+                            try:
+                                self._audio_queue.put_nowait((utterance, False))
+                            except queue.Full:
+                                pass
                         else:
-                            silence_blocks = 0
-
-                        if silence_blocks >= silence_limit or len(recording_chunks) >= max_blocks:
-                            utterance = b"".join(recording_chunks)
-                            is_recording = False
-                            recording_chunks = []
-                            pre_buffer.clear()
-                            if len(utterance) >= self.sample_rate * 2 * 0.35:
-                                try:
-                                    self._audio_queue.put_nowait((utterance, False))
-                                except queue.Full:
-                                    pass
-                            else:
-                                self._restore_idle_status()
+                            self._restore_idle_status()
         except Exception as exc:
             logger.exception("Erro no microfone: %s", exc)
             self._set_status("error", f"Erro no microfone: {exc}")
+        finally:
+            if stream is not None:
+                with PORTAUDIO_LOCK:
+                    try:
+                        stream.stop()
+                    finally:
+                        stream.close()
 
     def _restore_idle_status(self) -> None:
         if self._ptt_active:

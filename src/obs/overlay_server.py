@@ -728,18 +728,24 @@ class OBSOverlayServer:
                 self.send_header("Access-Control-Allow-Private-Network", "true")
 
             def _send_bytes(self, body: bytes, content_type: str, status: int = HTTPStatus.OK) -> None:
-                self.send_response(status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self._write_cors_headers()
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self._write_cors_headers()
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    return
 
             def do_OPTIONS(self) -> None:
-                self.send_response(HTTPStatus.NO_CONTENT)
-                self._write_cors_headers()
-                self.end_headers()
+                try:
+                    self.send_response(HTTPStatus.NO_CONTENT)
+                    self._write_cors_headers()
+                    self.end_headers()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    return
 
             def do_GET(self) -> None:
                 parsed = urlparse(self.path)

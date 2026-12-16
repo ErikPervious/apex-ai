@@ -23,6 +23,9 @@ except ImportError:  # pragma: no cover
 
 logger = logging.getLogger(__name__)
 
+# PortAudio nao e thread-safe para abrir/fechar streams e consultar dispositivos em paralelo no Windows.
+PORTAUDIO_LOCK = threading.Lock()
+
 
 @dataclass(order=True)
 class _QueuedAudio:
@@ -77,7 +80,9 @@ class AudioPlayer:
         if sd is None:
             return []
         devices = []
-        for idx, dev in enumerate(sd.query_devices()):
+        with PORTAUDIO_LOCK:
+            raw_devices = list(sd.query_devices())
+        for idx, dev in enumerate(raw_devices):
             if dev.get("max_output_channels", 0) > 0:
                 devices.append(
                     {
@@ -330,14 +335,16 @@ class AudioPlayer:
         if sd is None:
             return None
         try:
-            hostapis = sd.query_hostapis()
+            with PORTAUDIO_LOCK:
+                hostapis = list(sd.query_hostapis())
+                all_devs = list(sd.query_devices())
             # DirectSound 'Driver de som primario' acompanha trocas de dispositivo no Windows em tempo real.
             for api in hostapis:
                 name = str(api.get("name", "")).lower()
                 default_out = api.get("default_output_device", -1)
                 if "directsound" in name and isinstance(default_out, int) and default_out >= 0:
                     return default_out
-            for idx, dev in enumerate(sd.query_devices()):
+            for idx, dev in enumerate(all_devs):
                 if dev.get("max_output_channels", 0) > 0:
                     dev_name = str(dev.get("name", "")).lower()
                     if "mapeador de som" in dev_name or "sound mapper" in dev_name:
@@ -355,12 +362,40 @@ class AudioPlayer:
     def _resolve_playback_rate(device: int | str | None, source_rate: int, channels: int = 1) -> int:
         if sd is None:
             return source_rate
+        with PORTAUDIO_LOCK:
+            try:
+                sd.check_output_settings(device=device, channels=channels, dtype="int16", samplerate=source_rate)
+                return source_rate
+            except Exception:
+                dev_info = sd.query_devices(device, kind="output")
+                return int(dev_info.get("default_samplerate", 48000))
+
+    def _write_blocking(self, audio: np.ndarray, sample_rate: int, channels: int, device: int | str | None) -> None:
+        """Reproduz PCM via OutputStream bloqueante (sem callback CFFI em thread nativa do PortAudio)."""
+        assert sd is not None
+        if audio.size == 0 or self._stop_event.is_set():
+            return
+        frames = np.ascontiguousarray(audio.reshape(-1, channels), dtype=np.int16)
+        with PORTAUDIO_LOCK:
+            stream = sd.OutputStream(
+                samplerate=sample_rate,
+                channels=channels,
+                dtype="int16",
+                device=device,
+            )
+            stream.start()
         try:
-            sd.check_output_settings(device=device, channels=channels, dtype="int16", samplerate=source_rate)
-            return source_rate
-        except Exception:
-            dev_info = sd.query_devices(device, kind="output")
-            return int(dev_info.get("default_samplerate", 48000))
+            chunk_frames = 4096
+            for start in range(0, len(frames), chunk_frames):
+                if self._stop_event.is_set():
+                    break
+                stream.write(frames[start : start + chunk_frames])
+        finally:
+            with PORTAUDIO_LOCK:
+                try:
+                    stream.stop()
+                finally:
+                    stream.close()
 
     @staticmethod
     def _resample_int16(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
@@ -398,7 +433,7 @@ class AudioPlayer:
         device = self._effective_device()
         out_rate = self._resolve_playback_rate(device, sample_rate, channels=channels)
         audio = self._resample_int16(audio, sample_rate, out_rate)
-        sd.play(audio, samplerate=out_rate, device=device, blocking=True)
+        self._write_blocking(audio, sample_rate=out_rate, channels=channels, device=device)
 
     def _play_pcm_bytes(self, pcm_bytes: bytes, sample_rate: int) -> None:
         assert sd is not None
@@ -410,7 +445,7 @@ class AudioPlayer:
         device = self._effective_device()
         out_rate = self._resolve_playback_rate(device, sample_rate, channels=1)
         audio = self._resample_int16(audio, sample_rate, out_rate)
-        sd.play(audio, samplerate=out_rate, device=device, blocking=True)
+        self._write_blocking(audio, sample_rate=out_rate, channels=1, device=device)
 
     def _play_pcm_stream(self, chunks: Iterator[bytes], sample_rate: int) -> None:
         assert sd is not None

@@ -43,6 +43,7 @@ class OverlayContainerWindow(QWidget):
         self._locked = True
         self._drag_offset: QPoint | None = None
 
+        self.setWindowTitle(f"Apex AI — {title}")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 

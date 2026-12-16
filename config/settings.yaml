@@ -93,3 +93,6 @@ overlays:
     y: 1268
     w: 470
     h: 98
+obs:
+  enabled: true
+  port: 4747

@@ -3,8 +3,9 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
 from src.audio.player import AudioPlayer
 from src.audio.voice_listener import WakeWordVoiceListener
 from src.input.ptt import capture_next_ptt_binding, format_ptt_binding
+from src.obs.overlay_server import OBS_OVERLAY_SPECS
 from src.ui.desktop.assets import FONT_FAMILY
 
 if TYPE_CHECKING:
@@ -63,13 +66,13 @@ class SettingsDialog(QDialog):
         self._ptt_captured.connect(self._on_ptt_captured)
         self._ptt_progress.connect(self._on_ptt_progress)
         self.setWindowTitle("Configurações — Apex AI")
-        self.setMinimumSize(560, 620)
+        self.setMinimumSize(620, 660)
         self.setStyleSheet(
             f"""
             QDialog {{ background: #101419; color: #eef3f8; font-family: '{FONT_FAMILY}'; }}
             QLabel.sec {{ color: #56c8ff; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; margin-top: 8px; }}
             QLabel.lbl {{ color: #95a4b8; font-size: 11px; }}
-            QLineEdit, QComboBox, QDoubleSpinBox {{
+            QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox {{
                 background: #18202a; color: #eef3f8; border: 1px solid #2c3847;
                 border-radius: 6px; padding: 6px 8px; font-size: 12px;
             }}
@@ -190,6 +193,57 @@ class SettingsDialog(QDialog):
         self.chk_ov_unlock.setChecked(not bool(ov_cfg.get("locked", True)))
         lay.addWidget(self.chk_ov_unlock)
 
+        lay.addWidget(self._sec("OBS STUDIO — BROWSER SOURCE (OVERLAYS TRANSPARENTES NA LIVE)"))
+        obs_cfg = cfg.get("obs") or {}
+        obs_port = int(obs_cfg.get("port", 4747))
+        obs_top = QHBoxLayout()
+        obs_top.setSpacing(8)
+        self.chk_obs = QCheckBox("Ativar servidor local para OBS Browser Source (127.0.0.1)")
+        self.chk_obs.setChecked(bool(obs_cfg.get("enabled", True)))
+        obs_top.addWidget(self.chk_obs, 1)
+        obs_top.addWidget(self._lbl("Porta:"))
+        self.sp_obs_port = QSpinBox()
+        self.sp_obs_port.setRange(1024, 65535)
+        self.sp_obs_port.setValue(obs_port)
+        self.sp_obs_port.setFixedWidth(84)
+        self.sp_obs_port.valueChanged.connect(self._refresh_obs_urls)
+        obs_top.addWidget(self.sp_obs_port)
+        lay.addLayout(obs_top)
+
+        self._obs_url_edits: dict[str, QLineEdit] = {}
+        obs_grid = QGridLayout()
+        obs_grid.setSpacing(6)
+        obs_grid.setColumnStretch(1, 1)
+        for row_idx, (oid, _label, w, h) in enumerate(OBS_OVERLAY_SPECS):
+            short_lbl = QLabel(f"{oid.upper()} ({w}×{h})")
+            short_lbl.setStyleSheet("color: #dce6f2; font-size: 11px; font-weight: 700;")
+            ed_url = QLineEdit(f"http://127.0.0.1:{obs_port}/overlay/{oid}")
+            ed_url.setReadOnly(True)
+            ed_url.setStyleSheet(
+                "background: #141b24; color: #7dd3fc; border: 1px solid #263242; "
+                "border-radius: 5px; padding: 4px 8px; font-size: 11px;"
+            )
+            self._obs_url_edits[oid] = ed_url
+
+            btn_copy = QPushButton("Copiar")
+            btn_copy.setFixedWidth(74)
+            btn_copy.setStyleSheet(
+                "background: #1f2936; color: #eef3f8; border: 1px solid #324052; "
+                "border-radius: 5px; padding: 4px 8px; font-size: 11px; font-weight: 700;"
+            )
+            btn_copy.clicked.connect(lambda _=False, k=oid, b=btn_copy: self._copy_obs_url(k, b))
+
+            obs_grid.addWidget(short_lbl, row_idx, 0)
+            obs_grid.addWidget(ed_url, row_idx, 1)
+            obs_grid.addWidget(btn_copy, row_idx, 2)
+        lay.addLayout(obs_grid)
+        lay.addWidget(
+            self._lbl(
+                "No OBS: + → Navegador → cole a URL acima com Largura × Altura indicadas. "
+                "Adicione ?preview=1 para posicionar com o iRacing fechado."
+            )
+        )
+
         lay.addWidget(self._sec("ALERTAS AUTOMÁTICOS (DESLIGUE O QUE O IRACING JÁ FALA)"))
         rules_grid = QGridLayout()
         rules_grid.setSpacing(6)
@@ -274,6 +328,20 @@ class SettingsDialog(QDialog):
         self._ptt_binding = None
         self.lbl_ptt_bind.setText(format_ptt_binding(None))
 
+    def _refresh_obs_urls(self, port: int) -> None:
+        for oid, ed in self._obs_url_edits.items():
+            ed.setText(f"http://127.0.0.1:{port}/overlay/{oid}")
+
+    def _copy_obs_url(self, oid: str, btn: QPushButton) -> None:
+        ed = self._obs_url_edits.get(oid)
+        if ed is None:
+            return
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(ed.text())
+        btn.setText("Copiado!")
+        QTimer.singleShot(1400, lambda: btn.setText("Copiar"))
+
     def _save(self) -> None:
         wake_words = [w.strip() for w in self.ed_wake.text().split(",") if w.strip()]
         patch = {
@@ -296,6 +364,10 @@ class SettingsDialog(QDialog):
             "overlays": {
                 "locked": not self.chk_ov_unlock.isChecked(),
                 **{oid: {"enabled": cb.isChecked()} for oid, cb in self._ov_checks.items()},
+            },
+            "obs": {
+                "enabled": self.chk_obs.isChecked(),
+                "port": int(self.sp_obs_port.value()),
             },
         }
         self.app.apply_settings_update(patch)

@@ -57,6 +57,7 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
 │   ├── ai/                 # RaceStrategist (Gemini + fallback local)
 │   ├── audio/              # AudioPlayer (fila com prioridade), Edge/Gemini TTS, rádio FX e wake word
 │   ├── input/              # Push-to-Talk (volante/teclado, botão único ou combo) e atalhos opcionais
+│   ├── obs/                # Micro-servidor local (127.0.0.1:4747) para OBS Browser Source
 │   ├── rules/              # Motor determinístico de alertas e Rejoin por voz
 │   ├── telemetry/          # IRacingClient, MockTelemetryClient, Elo/SOF, LapCornerAnalyzer, SessionStore
 │   ├── ui/desktop/         # PitWallWindow, overlays transparentes, widgets e configurações
@@ -90,6 +91,12 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
   .\.venv\Scripts\python.exe -m src.main --mode mock
   ```
 * **Overlays no Monitor 1:** clique em **Overlays** no topo do painel (ou em Configurações) para ativar individualmente cada overlay, destravar para posicionar sobre o jogo e travar novamente em modo *click-through*.
+* **OBS Studio (Browser Source transparente sobre Captura de Jogo):** com o Apex AI aberto, o micro-servidor local (`127.0.0.1:4747`) serve os 4 overlays com transparência nativa (as URLs e botões de copiar também ficam em **Configurações → OBS Studio**):
+  * **Standings BO2** (`650 × 318`): `http://127.0.0.1:4747/overlay/standings`
+  * **Relative BO2** (`530 × 276`): `http://127.0.0.1:4747/overlay/relative`
+  * **Inputs 60 Hz** (`540 × 116`): `http://127.0.0.1:4747/overlay/inputs`
+  * **Spotter + Rejoin** (`480 × 78`): `http://127.0.0.1:4747/overlay/spotter`
+  * *Dica:* adicione `?preview=1` no final da URL enquanto estiver posicionando as fontes no OBS com o iRacing fechado, e remova ao terminar para ocultar automaticamente fora de sessão.
 
 ## Testes
 

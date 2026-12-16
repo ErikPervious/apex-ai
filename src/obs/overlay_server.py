@@ -1,0 +1,713 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+from pathlib import Path
+import threading
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from src.telemetry.car_brands import resolve_car_logo_filename
+from src.telemetry.irating_calc import format_irating_k
+from src.telemetry.state import RaceState, RivalInfo, format_lap_time
+
+logger = logging.getLogger(__name__)
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_FONTS_DIR = _PROJECT_ROOT / "assets" / "fonts"
+_LOGOS_DIR = _PROJECT_ROOT / "assets" / "car_logos"
+
+OBS_OVERLAY_SPECS: tuple[tuple[str, str, int, int], ...] = (
+    ("standings", "Standings BO2 (Grid + Bandeiras + ±iR)", 650, 318),
+    ("relative", "Relative BO2 (Cores de volta + SOF)", 530, 276),
+    ("inputs", "Inputs Telemetry 60 Hz (Pedais + RPM + Volante)", 540, 116),
+    ("spotter", "Spotter Visual + Rejoin Helper", 480, 78),
+)
+
+
+def _serialize_rival(r: RivalInfo) -> dict[str, Any]:
+    return {
+        "pos": r.position,
+        "pos_delta": r.pos_delta,
+        "num": r.car_number or str(r.car_idx),
+        "name": r.driver_name,
+        "cc": (r.country_code or "IR").upper(),
+        "logo": resolve_car_logo_filename(r.car_screen_name, r.car_class_name),
+        "lic_letter": r.license_letter,
+        "lic_str": r.license_str,
+        "ir_k": format_irating_k(r.irating),
+        "ir_delta": r.irating_delta,
+        "gap_leader": round(r.gap_to_leader_sec, 1) if r.gap_to_leader_sec is not None else None,
+        "gap_player": round(r.gap_to_player_sec, 1) if r.gap_to_player_sec is not None else None,
+        "last": format_lap_time(r.last_lap_time_sec) if r.last_lap_time_sec else "-:--.---",
+        "last_sec": round(r.last_lap_time_sec, 3) if r.last_lap_time_sec else None,
+        "tire": r.tire_compound or "D",
+        "stint": r.stint_laps,
+        "lap": r.lap,
+        "in_pit": r.on_pit_road,
+        "towing": r.is_towing,
+        "meatball": r.has_meatball,
+        "is_player": r.is_player,
+        "lap_rel": r.lap_rel,
+        "class_name": r.car_class_name or r.car_screen_name,
+    }
+
+
+def serialize_obs_state(state: RaceState) -> dict[str, Any]:
+    laps_total = (
+        state.timing.current_lap + state.session_laps_remain
+        if state.session_laps_remain is not None
+        else None
+    )
+    time_str = ""
+    if state.session_time_remain_sec is not None:
+        tot = max(0, int(state.session_time_remain_sec))
+        hh, rem = divmod(tot, 3600)
+        mm, ss = divmod(rem, 60)
+        time_str = f"{hh}:{mm:02d}:{ss:02d}" if hh > 0 else f"{mm:02d}:{ss:02d}"
+
+    return {
+        "connected": state.connected,
+        "is_on_track": state.is_on_track,
+        "session_type": state.session_type,
+        "lap": state.timing.current_lap,
+        "laps_total": laps_total,
+        "time_str": time_str,
+        "track_temp_c": round(state.weather.track_temp_c, 0),
+        "sof_k": format_irating_k(state.sof) if state.sof > 0 else "-.-k",
+        "total_cars": state.total_cars,
+        "inc": state.incidents.my_incident_count,
+        "inc_limit": state.incidents.incident_limit,
+        "car_left_right": state.car_left_right,
+        "rejoin_active": state.rejoin_active,
+        "rejoin_status": state.rejoin_status,
+        "rejoin_gap_sec": round(state.rejoin_gap_sec, 1) if state.rejoin_gap_sec is not None else None,
+        "gear": state.gear,
+        "speed_kph": round(state.speed_kph, 1),
+        "rpm": round(state.rpm, 0),
+        "rpm_shift": round(state.rpm_shift or 7600.0, 0),
+        "rpm_redline": round(state.rpm_redline or 8200.0, 0),
+        "throttle": round(state.inputs.throttle, 4),
+        "brake": round(state.inputs.brake, 4),
+        "clutch": round(state.inputs.clutch, 4),
+        "steering_rad": round(state.inputs.steering_rad, 4),
+        "abs_active": state.incidents.brake_abs_active,
+        "standings": [_serialize_rival(r) for r in state.standings],
+        "relative": [_serialize_rival(r) for r in state.relative],
+    }
+
+
+def _build_preview_state() -> dict[str, Any]:
+    """Snapshot demonstrativo para posicionar os overlays no OBS com o iRacing fechado (?preview=1)."""
+    sample = [
+        (1, 0, "00", "Will Weiser", "US", "Porsche.png", "A", "A 4.9", "3.8k", 48, None, -7.4, "1:33.050", 93.05, False, 0),
+        (2, 1, "711", "Juan Vallarta", "US", "Mclaren.png", "C", "C 2.3", "2.4k", 67, 2.1, -5.3, "1:33.280", 93.28, False, 0),
+        (3, -1, "54", "Diogo Moscato", "BR", "Lamborghini.png", "C", "C 3.6", "2.1k", 61, 5.9, -1.5, "1:33.550", 93.55, False, 0),
+        (4, 3, "44", "Você (Preview)", "BR", "Ferrari.png", "B", "B 3.4", "2.4k", 37, 7.4, 0.0, "1:33.472", 93.472, True, 0),
+        (5, 3, "3", "Daniel Eisenbach", "DE", "BMW.png", "A", "A 2.0", "1.8k", 38, 8.5, 1.1, "1:33.820", 93.82, False, 0),
+        (6, -2, "83", "Alberto Moreno", "ES", "Mercedes.png", "A", "A 3.3", "2.8k", -10, 9.9, 2.5, "1:33.950", 93.95, False, 0),
+        (7, 4, "6", "Adam Heideman", "US", "Ford.png", "D", "D 2.5", "1.2k", 28, 11.4, 4.0, "1:34.050", 94.05, False, 0),
+        (8, -2, "59", "Ryan Honeycutt", "US", "Chevrolet.png", "B", "B 2.2", "1.5k", 0, 13.6, 6.2, "1:34.180", 94.18, False, 0),
+    ]
+    rows = [
+        {
+            "pos": pos,
+            "pos_delta": pdelta,
+            "num": num,
+            "name": name,
+            "cc": cc,
+            "logo": logo,
+            "lic_letter": llet,
+            "lic_str": lstr,
+            "ir_k": irk,
+            "ir_delta": ird,
+            "gap_leader": gl,
+            "gap_player": gp,
+            "last": last,
+            "last_sec": last_s,
+            "tire": "S",
+            "stint": 6,
+            "lap": 6,
+            "in_pit": False,
+            "towing": False,
+            "meatball": False,
+            "is_player": is_p,
+            "lap_rel": lrel,
+            "class_name": "GT3 Class",
+        }
+        for (pos, pdelta, num, name, cc, logo, llet, lstr, irk, ird, gl, gp, last, last_s, is_p, lrel) in sample
+    ]
+    return {
+        "connected": True,
+        "is_on_track": True,
+        "session_type": "Race (Preview)",
+        "lap": 6,
+        "laps_total": 30,
+        "time_str": "34:12",
+        "track_temp_c": 32,
+        "sof_k": "2.2k",
+        "total_cars": 12,
+        "inc": 2,
+        "inc_limit": 17,
+        "car_left_right": 4,
+        "rejoin_active": True,
+        "rejoin_status": "caution",
+        "rejoin_gap_sec": 2.4,
+        "gear": 4,
+        "speed_kph": 186.0,
+        "rpm": 6950,
+        "rpm_shift": 7600,
+        "rpm_redline": 8200,
+        "throttle": 0.78,
+        "brake": 0.12,
+        "clutch": 0.0,
+        "steering_rad": -0.26,
+        "abs_active": False,
+        "standings": rows,
+        "relative": rows,
+    }
+
+
+_SHARED_CSS = """
+@font-face { font-family: 'Google Sans'; src: url('/assets/fonts/GoogleSans-400.ttf') format('truetype'); font-weight: 400; }
+@font-face { font-family: 'Google Sans'; src: url('/assets/fonts/GoogleSans-500.ttf') format('truetype'); font-weight: 500; }
+@font-face { font-family: 'Google Sans'; src: url('/assets/fonts/GoogleSans-600.ttf') format('truetype'); font-weight: 600; }
+@font-face { font-family: 'Google Sans'; src: url('/assets/fonts/GoogleSans-700.ttf') format('truetype'); font-weight: 700; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: transparent !important;
+  font-family: 'Google Sans', 'Segoe UI', sans-serif;
+  color: #f8fafc;
+  -webkit-font-smoothing: antialiased;
+}
+.hidden { opacity: 0; pointer-events: none; transition: opacity 0.2s ease; }
+.visible { opacity: 1; transition: opacity 0.2s ease; }
+"""
+
+_SHARED_JS_HELPERS = """
+const LIC_PALETTE = {
+  P: ['#1b1c20','#b8bcc6','#ffffff'],
+  A: ['#0a3c8c','#2d84ff','#93c8ff'],
+  B: ['#175c1f','#38c242','#9ff5a1'],
+  C: ['#665008','#e0b516','#ffe36e'],
+  D: ['#7d340a','#eb6d1e','#ffb885'],
+  R: ['#6e1111','#e03131','#ff9e9e'],
+};
+const TIRE_MAP = {
+  S: ['#ef4444','S'], M: ['#facc15','M'], H: ['#f3f4f6','H'], W: ['#38bdf8','W'], D: ['#ef4444','S']
+};
+function flagSvg(cc) {
+  const c = (cc || 'IR').toUpperCase();
+  if (c === 'BR') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#009c3b"/><polygon points="12,2 21,8 12,14 3,8" fill="#ffdf00"/><circle cx="12" cy="8" r="3.8" fill="#002776"/><line x1="8.8" y1="7.7" x2="15.2" y2="8.5" stroke="#fff" stroke-width="1"/></svg>`;
+  if (c === 'US') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><g fill="#b22234"><rect y="0" width="24" height="2.3"/><rect y="4.6" width="24" height="2.3"/><rect y="9.2" width="24" height="2.3"/><rect y="13.8" width="24" height="2.3"/></g><rect width="10.5" height="9" fill="#0a3161"/></svg>`;
+  if (c === 'DE') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#111"/><rect y="5.3" width="24" height="5.4" fill="#d00"/><rect y="10.7" width="24" height="5.3" fill="#ffce00"/></svg>`;
+  if (c === 'ES') return `<svg viewBox="0 0 24 16"><rect width="24" height="4" fill="#aa151b"/><rect y="4" width="24" height="8" fill="#f1bf00"/><rect y="12" width="24" height="4" fill="#aa151b"/></svg>`;
+  if (c === 'CA') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect width="6.5" height="16" fill="#d80621"/><rect x="17.5" width="6.5" height="16" fill="#d80621"/><circle cx="12" cy="8" r="3.2" fill="#d80621"/></svg>`;
+  if (c === 'GB') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#012169"/><path d="M0,0 L24,16 M24,0 L0,16" stroke="#fff" stroke-width="3"/><path d="M0,0 L24,16 M24,0 L0,16" stroke="#c8102e" stroke-width="1.3"/><path d="M12,0 V16 M0,8 H24" stroke="#fff" stroke-width="4.5"/><path d="M12,0 V16 M0,8 H24" stroke="#c8102e" stroke-width="2.5"/></svg>`;
+  if (c === 'IT') return `<svg viewBox="0 0 24 16"><rect width="8" height="16" fill="#009246"/><rect x="8" width="8" height="16" fill="#fff"/><rect x="16" width="8" height="16" fill="#ce2b37"/></svg>`;
+  if (c === 'FR') return `<svg viewBox="0 0 24 16"><rect width="8" height="16" fill="#002395"/><rect x="8" width="8" height="16" fill="#fff"/><rect x="16" width="8" height="16" fill="#ed2939"/></svg>`;
+  if (c === 'JP') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><circle cx="12" cy="8" r="4.5" fill="#bc002d"/></svg>`;
+  if (c === 'AR') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#74acdf"/><rect y="5.3" width="24" height="5.4" fill="#fff"/><rect y="10.7" width="24" height="5.3" fill="#74acdf"/><circle cx="12" cy="8" r="1.8" fill="#f6b40e"/></svg>`;
+  if (c === 'PT') return `<svg viewBox="0 0 24 16"><rect width="9.5" height="16" fill="#006600"/><rect x="9.5" width="14.5" height="16" fill="#ff0000"/><circle cx="9.5" cy="8" r="2.8" fill="#ff0"/></svg>`;
+  if (c === 'NL') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#ae1c28"/><rect y="5.3" width="24" height="5.4" fill="#fff"/><rect y="10.7" width="24" height="5.3" fill="#21468b"/></svg>`;
+  if (c === 'AU' || c === 'NZ') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#00247d"/><rect width="10" height="8" fill="#012169"/><path d="M5,0 V8 M0,4 H10" stroke="#fff" stroke-width="2"/><path d="M5,0 V8 M0,4 H10" stroke="#c8102e" stroke-width="1"/></svg>`;
+  return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#1e293b"/><text x="12" y="11" fill="#cbd5e1" font-size="8" font-weight="700" text-anchor="middle">${c.slice(0,2)}</text></svg>`;
+}
+function licPillHtml(r) {
+  const [bg, brd, fg] = LIC_PALETTE[r.lic_letter] || LIC_PALETTE.R;
+  let dTxt = '', dCol = fg;
+  if (r.ir_delta !== null && r.ir_delta !== undefined) {
+    dTxt = r.ir_delta >= 0 ? `+${r.ir_delta}` : `${r.ir_delta}`;
+    dCol = r.ir_delta > 0 ? '#86efac' : (r.ir_delta < 0 ? '#fca5a5' : fg);
+  }
+  return `<div class="pill" style="background:${bg};border-color:${brd};color:${fg}"><span>${r.lic_str}</span><span>${r.ir_k}</span><span style="color:${dCol}">${dTxt}</span></div>`;
+}
+function tireBadgeHtml(tire) {
+  const [col, ch] = TIRE_MAP[tire] || TIRE_MAP.S;
+  return `<span class="tire" style="border-color:${col};color:${col}">${ch}</span>`;
+}
+function logoHtml(r) {
+  return r.logo ? `<img class="logo" src="/assets/car_logos/${r.logo}" alt=""/>` : `<span class="logo"></span>`;
+}
+const PREVIEW = new URLSearchParams(location.search).get('preview') === '1';
+const STATE_URL = PREVIEW ? '/api/state?preview=1' : '/api/state';
+"""
+
+
+def _html_standings() -> str:
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+{_SHARED_CSS}
+#root {{ width: 100%; border-radius: 4px; overflow: hidden; }}
+.top {{ display:flex; align-items:center; justify-content:space-between; background:rgba(12,14,18,0.96); padding:5px 10px; font-size:14px; font-weight:500; }}
+.cls {{ display:flex; align-items:center; background:rgba(16,18,22,0.95); border-top:2px solid #f5f5f5; font-size:12px; }}
+.cls-tag {{ background:#fff; color:#0b0c0f; font-weight:700; padding:3px 10px; min-width:128px; }}
+.cls-meta {{ display:flex; align-items:center; gap:8px; padding:0 10px; flex:1; }}
+.sof-box {{ border:1px solid #9ca3af; border-radius:2px; padding:0 4px; font-size:10px; font-weight:700; color:#e5e7eb; }}
+.hdr-cols {{ display:flex; align-items:center; color:#d4d4d8; font-size:11px; font-weight:500; padding-right:6px; }}
+.hdr-cols span {{ text-align:center; }}
+.row {{ display:flex; align-items:center; height:24px; border-bottom:1px solid rgba(82,88,98,0.65); font-size:13px; }}
+.row.even {{ background:rgba(36,40,47,0.92); }}
+.row.odd {{ background:rgba(48,53,62,0.92); }}
+.row.player {{ background:rgba(156,122,22,0.94); font-weight:600; }}
+.c-pos {{ width:26px; text-align:center; }}
+.c-chg {{ width:30px; height:23px; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:600; gap:2px; }}
+.chg-up {{ background:rgba(62,122,68,0.95); }}
+.chg-dn {{ background:rgba(142,70,62,0.95); }}
+.c-num {{ width:40px; height:23px; background:#fff; color:#0a0a0c; font-weight:700; display:flex; align-items:center; justify-content:center; font-size:12px; }}
+.c-flg {{ width:28px; display:flex; justify-content:center; }}
+.c-flg svg {{ width:20px; height:13px; border-radius:1.5px; display:block; }}
+.c-name {{ flex:1; min-width:80px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:0 6px; }}
+.logo {{ width:22px; height:17px; object-fit:contain; margin-right:6px; flex-shrink:0; }}
+.pill {{ width:126px; height:18px; border:1.2px solid; border-radius:4px; display:flex; align-items:center; justify-content:space-around; font-size:11px; font-weight:500; margin-right:6px; flex-shrink:0; }}
+.c-gap {{ width:42px; text-align:center; font-size:12px; }}
+.c-last {{ width:64px; text-align:center; font-size:12px; }}
+.c-delta {{ width:44px; text-align:center; font-size:12px; }}
+.c-stint {{ width:44px; display:flex; align-items:center; justify-content:center; gap:4px; font-size:12px; color:#facc15; padding-right:4px; }}
+.tire {{ width:16px; height:16px; border:1.5px solid; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:9px; font-weight:700; }}
+.sep {{ height:14px; background:rgba(18,22,28,0.94); color:#9ca3af; font-size:10px; display:flex; align-items:center; justify-content:center; }}
+</style></head><body><div id="root" class="hidden"></div><script>
+{_SHARED_JS_HELPERS}
+function selectRows(all, maxRows) {{
+  if (all.length <= maxRows) return all;
+  const pIdx = all.findIndex(r => r.is_player);
+  if (pIdx === -1 || pIdx < maxRows) return all.slice(0, maxRows);
+  const top = all.slice(0, 3);
+  const rem = Math.max(3, maxRows - 3);
+  let s = Math.max(3, pIdx - Math.floor(rem / 2));
+  let e = s + rem;
+  if (e > all.length) {{ e = all.length; s = Math.max(3, e - rem); }}
+  return [...top, {{sep:true}}, ...all.slice(s, e)];
+}}
+async function tick() {{
+  try {{
+    const st = await (await fetch(STATE_URL, {{cache:'no-store'}})).json();
+    const root = document.getElementById('root');
+    if ((!st.connected && !PREVIEW) || !st.standings.length) {{
+      root.className = 'hidden'; return;
+    }}
+    root.className = 'visible';
+    const lapTxt = st.laps_total ? `Lap ${{st.lap}}/~${{st.laps_total}}` : `Lap ${{st.lap}}`;
+    const clsName = st.standings[0]?.class_name || 'Class';
+    const player = st.standings.find(r => r.is_player);
+    const pLast = player?.last_sec;
+    const rows = selectRows(st.standings, 10);
+    let html = `<div class="top"><span>${{st.session_type}}</span><span>${{lapTxt}}</span><span>${{st.time_str}}</span></div>`;
+    html += `<div class="cls"><span class="cls-tag">${{clsName}}</span><span class="cls-meta"><span class="sof-box">SOF</span><span>${{st.sof_k}}</span><span>· ${{st.total_cars}}</span></span><div class="hdr-cols"><span style="width:42px">GAP</span><span style="width:64px">LAST</span><span style="width:44px">DELTA</span><span style="width:44px">STINT</span></div></div>`;
+    let ri = 0;
+    for (const r of rows) {{
+      if (r.sep) {{ html += `<div class="sep">· · ·</div>`; continue; }}
+      const cls = r.is_player ? 'player' : (ri % 2 === 0 ? 'even' : 'odd');
+      ri++;
+      const chg = r.pos_delta > 0 ? `<span class="c-chg chg-up">▲${{r.pos_delta}}</span>` : (r.pos_delta < 0 ? `<span class="c-chg chg-dn">▼${{Math.abs(r.pos_delta)}}</span>` : `<span class="c-chg"></span>`);
+      const gap = r.pos === 1 ? `L${{r.lap || st.lap}}` : (r.gap_leader !== null ? r.gap_leader.toFixed(1) : '-');
+      let dHtml = '';
+      if (!r.is_player && pLast && r.last_sec) {{
+        const diff = r.last_sec - pLast;
+        const dc = diff >= 0 ? '#4ade80' : '#f87171';
+        dHtml = `<span style="color:${{dc}}">${{diff >= 0 ? '+' : ''}}${{diff.toFixed(1)}}</span>`;
+      }}
+      const stint = r.towing ? `<span style="background:#7f1d1d;color:#fecaca;padding:0 3px;border-radius:2px;font-size:10px">TOW</span>` : (r.in_pit ? `<span style="background:#78350f;color:#fde68a;padding:0 3px;border-radius:2px;font-size:10px">PIT</span>` : `${{tireBadgeHtml(r.tire)}}<span>L${{r.stint}}</span>`);
+      html += `<div class="row ${{cls}}"><span class="c-pos">${{r.pos}}</span>${{chg}}<span class="c-num">#${{r.num}}</span><span class="c-flg">${{flagSvg(r.cc)}}</span><span class="c-name">${{r.name}}</span>${{logoHtml(r)}}${{licPillHtml(r)}}<span class="c-gap">${{gap}}</span><span class="c-last">${{r.last}}</span><span class="c-delta">${{dHtml}}</span><span class="c-stint">${{stint}}</span></div>`;
+    }}
+    root.innerHTML = html;
+  }} catch (e) {{}}
+}}
+setInterval(tick, 250); tick();
+</script></body></html>"""
+
+
+def _html_relative() -> str:
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+{_SHARED_CSS}
+#root {{ width: 100%; border-radius: 4px; overflow: hidden; }}
+.hdr, .ftr {{ display:flex; align-items:center; justify-content:space-between; background:rgba(14,16,20,0.96); padding:4px 10px; font-size:12px; font-weight:500; }}
+.row {{ display:flex; align-items:center; height:24px; border-bottom:1px solid rgba(80,86,96,0.62); font-size:13px; }}
+.row.even {{ background:rgba(36,40,47,0.92); }}
+.row.odd {{ background:rgba(48,53,62,0.92); }}
+.row.player {{ background:rgba(156,122,22,0.94); font-weight:600; }}
+.c-pos {{ width:24px; text-align:center; }}
+.c-num {{ width:38px; height:23px; background:#fff; color:#0a0a0c; font-weight:700; display:flex; align-items:center; justify-content:center; font-size:12px; }}
+.c-flg {{ width:26px; display:flex; justify-content:center; }}
+.c-flg svg {{ width:20px; height:13px; border-radius:1.5px; display:block; }}
+.c-name {{ flex:1; min-width:70px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:0 6px; }}
+.logo {{ width:22px; height:17px; object-fit:contain; margin-right:5px; flex-shrink:0; }}
+.pill {{ width:122px; height:18px; border:1.2px solid; border-radius:4px; display:flex; align-items:center; justify-content:space-around; font-size:11px; font-weight:500; margin-right:5px; flex-shrink:0; }}
+.c-last {{ width:60px; text-align:center; font-size:12px; color:#cbd5e1; }}
+.c-tire {{ width:22px; display:flex; justify-content:center; }}
+.c-gap {{ width:42px; text-align:right; padding-right:8px; font-size:12px; font-weight:500; }}
+.tire {{ width:16px; height:16px; border:1.5px solid; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:9px; font-weight:700; }}
+</style></head><body><div id="root" class="hidden"></div><script>
+{_SHARED_JS_HELPERS}
+async function tick() {{
+  try {{
+    const st = await (await fetch(STATE_URL, {{cache:'no-store'}})).json();
+    const root = document.getElementById('root');
+    if ((!st.connected && !PREVIEW) || !st.relative.length) {{
+      root.className = 'hidden'; return;
+    }}
+    root.className = 'visible';
+    const now = new Date();
+    const hhmm = `${{String(now.getHours()).padStart(2,'0')}}:${{String(now.getMinutes()).padStart(2,'0')}}`;
+    const incLim = st.inc_limit ? st.inc_limit : '∞';
+    const pIdx = st.relative.findIndex(r => r.is_player);
+    const center = pIdx >= 0 ? pIdx : Math.floor(st.relative.length / 2);
+    const win = st.relative.slice(Math.max(0, center - 4), Math.min(st.relative.length, center + 5));
+    let html = `<div class="hdr"><span>PISTA ${{st.track_temp_c}}°C</span><span>SOF ${{st.sof_k}}</span><span>×${{st.inc}}/${{incLim}}</span><span>${{hhmm}}</span></div>`;
+    win.forEach((r, idx) => {{
+      const cls = r.is_player ? 'player' : (idx % 2 === 0 ? 'even' : 'odd');
+      const txtCol = r.is_player ? '#ffffff' : (r.in_pit ? '#9ca3af' : (r.lap_rel > 0 ? '#f87171' : (r.lap_rel < 0 ? '#60a5fa' : '#f8fafc')));
+      const gap = r.is_player ? '' : (r.gap_player !== null ? Math.abs(r.gap_player).toFixed(1) : '-');
+      html += `<div class="row ${{cls}}" style="color:${{txtCol}}"><span class="c-pos">${{r.pos}}</span><span class="c-num">#${{r.num}}</span><span class="c-flg">${{flagSvg(r.cc)}}</span><span class="c-name">${{r.name}}</span>${{logoHtml(r)}}${{licPillHtml(r)}}<span class="c-last">${{r.last}}</span><span class="c-tire">${{tireBadgeHtml(r.tire)}}</span><span class="c-gap">${{gap}}</span></div>`;
+    }});
+    const lapTxt = st.laps_total ? `Lap ${{st.lap}}/~${{st.laps_total}}` : `Lap ${{st.lap}}`;
+    html += `<div class="ftr"><span>${{st.session_type}}</span><span>· ${{st.total_cars}}</span><span>${{lapTxt}}</span><span>${{st.time_str}}</span></div>`;
+    root.innerHTML = html;
+  }} catch (e) {{}}
+}}
+setInterval(tick, 200); tick();
+</script></body></html>"""
+
+
+def _html_inputs() -> str:
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+{_SHARED_CSS}
+canvas {{ width: 100%; height: 100%; display: block; }}
+</style></head><body><canvas id="cv"></canvas><script>
+{_SHARED_JS_HELPERS}
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const samples = [];
+const MAX_S = 180;
+let cur = null;
+
+function roundRect(x, y, w, h, r) {{
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}}
+
+function draw() {{
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(200, Math.round(window.innerWidth || cv.clientWidth || 540));
+  const h = Math.max(70, Math.round(window.innerHeight || cv.clientHeight || 116));
+  const bwPx = Math.round(w * dpr), bhPx = Math.round(h * dpr);
+  if (cv.width !== bwPx || cv.height !== bhPx) {{
+    cv.width = bwPx; cv.height = bhPx;
+  }}
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  if (!cur || (!PREVIEW && (!cur.connected || !cur.is_on_track))) return;
+
+  const s = Math.max(0.82, Math.min(1.45, h / 108));
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, 'rgba(20,27,38,0.94)');
+  grad.addColorStop(1, 'rgba(11,15,22,0.95)');
+  roundRect(1, 1, w - 2, h - 2, 11);
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1.1; ctx.stroke();
+
+  const pad = 10 * s;
+  const tx = pad, ty = pad + 8 * s, tw = w * 0.49, th = h - pad * 2 - 8 * s;
+  // Trace box
+  roundRect(tx, ty, tw, th, 7);
+  ctx.fillStyle = 'rgba(7,10,16,0.9)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.stroke();
+
+  // Legend
+  ctx.textAlign = 'left';
+  ctx.font = `700 ${{Math.round(9*s)}}px "Google Sans", sans-serif`;
+  [['#22c55e','ACEL',0],['#f43f5e','FREIO',52*s],['#38bdf8','EMBR',104*s]].forEach(([c,l,ox]) => {{
+    ctx.fillStyle = c; ctx.beginPath(); ctx.arc(tx + 8*s + ox, ty - 6*s, 3*s, 0, Math.PI*2); ctx.fill();
+    ctx.fillText(l, tx + 14*s + ox, ty - 3*s);
+  }});
+  if (cur.abs_active) {{
+    roundRect(tx + tw - 34*s, ty - 12*s, 30*s, 12*s, 3);
+    ctx.fillStyle = '#f59e0b'; ctx.fill();
+    ctx.fillStyle = '#090b10'; ctx.textAlign = 'center';
+    ctx.fillText('ABS', tx + tw - 19*s, ty - 3*s);
+    ctx.textAlign = 'left';
+  }}
+
+  if (samples.length >= 2) {{
+    const pY = (v) => ty + th - 4 - Math.max(0, Math.min(1, v)) * (th - 8);
+    const pX = (i) => tx + 3 + (i / (MAX_S - 1)) * (tw - 6);
+    const off = MAX_S - samples.length;
+    // Throttle fill + line
+    ctx.beginPath();
+    samples.forEach((sp, i) => {{ const x = pX(off+i), y = pY(sp.t); i ? ctx.lineTo(x,y) : ctx.moveTo(x,y); }});
+    ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2.1; ctx.stroke();
+    // Brake line (amarelo quando ABS ativo)
+    for (let i = 1; i < samples.length; i++) {{
+      const a = samples[i-1], b = samples[i];
+      ctx.beginPath(); ctx.moveTo(pX(off+i-1), pY(a.b)); ctx.lineTo(pX(off+i), pY(b.b));
+      ctx.strokeStyle = b.abs ? '#facc15' : '#f43f5e'; ctx.lineWidth = 2.1; ctx.stroke();
+    }}
+  }}
+
+  // Pedal bars C/B/T
+  const bx = tx + tw + 12*s, bw = w * 0.145;
+  const colW = bw / 3, barW = Math.max(10, colW - 6*s);
+  const topY = pad + 12*s, barH = h - pad*2 - 24*s;
+  [['C', cur.clutch, '#38bdf8', 'rgba(56,189,248,0.14)'],
+   ['B', cur.brake, cur.abs_active ? '#facc15' : '#f43f5e', 'rgba(244,63,94,0.14)'],
+   ['T', cur.throttle, '#22c55e', 'rgba(34,197,94,0.14)']].forEach(([lbl, val, col, bg], idx) => {{
+    const cx = bx + idx * colW + (colW - barW) / 2;
+    roundRect(cx, topY, barW, barH, barW / 2);
+    ctx.fillStyle = bg; ctx.fill();
+    const fh = Math.max(0, Math.min(1, val)) * barH;
+    if (fh > 2) {{
+      roundRect(cx, topY + barH - fh, barW, fh, barW / 2);
+      ctx.fillStyle = col; ctx.fill();
+    }}
+    ctx.fillStyle = val > 0.04 ? '#f8fafc' : '#64748b';
+    ctx.font = `700 ${{Math.round(9*s)}}px "Google Sans", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText(String(Math.round(val*100)), cx + barW/2, topY - 3*s);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(lbl, cx + barW/2, topY + barH + 11*s);
+  }});
+
+  // RPM Arc + Gear
+  const rx = bx + bw + 10*s, rw = w * 0.175;
+  const rcx = rx + rw/2, rcy = h/2 + 2*s, rad = Math.min(rw, h - 18*s) * 0.44;
+  const startA = (150) * Math.PI / 180, spanA = (240) * Math.PI / 180;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(rcx, rcy, rad, startA, startA + spanA);
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 5*s; ctx.stroke();
+  const rpmRatio = Math.max(0, Math.min(1, cur.rpm / Math.max(1000, cur.rpm_redline)));
+  const rpmCol = cur.rpm >= cur.rpm_redline * 0.96 ? '#ef4444' : (cur.rpm >= cur.rpm_shift ? '#f59e0b' : '#38bdf8');
+  if (rpmRatio > 0.01) {{
+    ctx.beginPath(); ctx.arc(rcx, rcy, rad, startA, startA + spanA * rpmRatio);
+    ctx.strokeStyle = rpmCol; ctx.lineWidth = 5*s; ctx.stroke();
+  }}
+  const gTxt = cur.gear > 0 ? String(cur.gear) : (cur.gear === -1 ? 'R' : 'N');
+  ctx.fillStyle = '#ffffff'; ctx.font = `700 ${{Math.round(24*s)}}px "Google Sans", sans-serif`;
+  ctx.textAlign = 'center'; ctx.fillText(gTxt, rcx, rcy + 4*s);
+  ctx.fillStyle = '#cbd5e1'; ctx.font = `700 ${{Math.round(11*s)}}px "Google Sans", sans-serif`;
+  ctx.fillText(String(Math.round(cur.speed_kph)), rcx, rcy + 18*s);
+  ctx.fillStyle = '#64748b'; ctx.font = `600 ${{Math.round(8*s)}}px "Google Sans", sans-serif`;
+  ctx.fillText('KM/H', rcx, rcy + 27*s);
+
+  // Steering wheel
+  const sx = rx + rw + 6*s, sw = Math.max(46, w - sx - pad);
+  const scx = sx + sw/2, scy = h/2 - 3*s, srad = Math.min(sw, h - 26*s) * 0.42;
+  ctx.beginPath(); ctx.arc(scx, scy, srad, 0, Math.PI*2);
+  ctx.fillStyle = 'rgba(13,18,27,0.92)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 3.5*s; ctx.stroke();
+  const ang = -cur.steering_rad;
+  ctx.save(); ctx.translate(scx, scy); ctx.rotate(ang);
+  ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 2.6*s;
+  ctx.beginPath(); ctx.moveTo(-srad*0.75, 0); ctx.lineTo(srad*0.75, 0); ctx.moveTo(0, 0); ctx.lineTo(0, srad*0.72); ctx.stroke();
+  ctx.fillStyle = '#f59e0b'; roundRect(-3*s, -srad - 2*s, 6*s, 5*s, 2); ctx.fill();
+  ctx.fillStyle = '#38bdf8'; ctx.beginPath(); ctx.arc(0, 0, 3.8*s, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+  const deg = Math.round(ang * 180 / Math.PI);
+  ctx.fillStyle = '#94a3b8'; ctx.font = `600 ${{Math.round(9*s)}}px "Google Sans", sans-serif`;
+  ctx.textAlign = 'center'; ctx.fillText(`${{deg >= 0 ? '+' : ''}}${{deg}}°`, scx, scy + srad + 14*s);
+}}
+
+function seedPreviewSamples() {{
+  if (samples.length > 0) return;
+  for (let i = 0; i < MAX_S; i++) {{
+    const p = i / MAX_S;
+    let t = 0.0, b = 0.0, abs = false;
+    if (p < 0.25) {{ t = 1.0; }}
+    else if (p < 0.35) {{ t = Math.max(0, 1 - (p - 0.25) * 12); b = Math.min(0.92, (p - 0.25) * 11); abs = b > 0.8; }}
+    else if (p < 0.62) {{ b = Math.max(0, 0.92 * (1 - (p - 0.35) / 0.27)); }}
+    else {{ t = Math.min(1.0, (p - 0.62) / 0.22); }}
+    samples.push({{t, b, c: 0, abs}});
+  }}
+}}
+
+async function poll() {{
+  try {{
+    cur = await (await fetch(STATE_URL, {{cache:'no-store'}})).json();
+    if (cur && (cur.connected || PREVIEW)) {{
+      if (PREVIEW && samples.length === 0) seedPreviewSamples();
+      samples.push({{t: cur.throttle, b: cur.brake, c: cur.clutch, abs: cur.abs_active}});
+      if (samples.length > MAX_S) samples.shift();
+    }} else {{
+      samples.length = 0;
+    }}
+    draw();
+  }} catch (e) {{}}
+}}
+window.addEventListener('resize', draw);
+new ResizeObserver(draw).observe(cv);
+setInterval(poll, 33); poll();
+</script></body></html>"""
+
+
+def _html_spotter() -> str:
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+{_SHARED_CSS}
+.wrap {{ width:100%; height:100%; display:flex; align-items:center; justify-content:space-between; padding:4px 8px; }}
+.side {{ display:flex; gap:4px; align-items:center; height:100%; min-width:34px; }}
+.bar {{ width:11px; height:92%; border-radius:6px; border:2px solid #0b0e14; }}
+.bar.sm {{ width:9px; height:76%; }}
+.bar.amber {{ background:#f59e0b; }}
+.bar.red {{ background:#ef4444; }}
+.pill {{ min-width:170px; height:36px; border-radius:7px; border:2px solid #0b0e14; display:flex; align-items:center; justify-content:space-between; padding:0 14px; font-size:15px; font-weight:700; }}
+.pill.hold {{ background:#ef4444; color:#fff; }}
+.pill.caution {{ background:#facc15; color:#111; }}
+.pill.clear {{ background:#4ade80; color:#111; }}
+</style></head><body><div id="wrap" class="wrap hidden"></div><script>
+{_SHARED_JS_HELPERS}
+async function tick() {{
+  try {{
+    const st = await (await fetch(STATE_URL, {{cache:'no-store'}})).json();
+    const el = document.getElementById('wrap');
+    const lr = st.car_left_right || 0;
+    const showL = [2,4,5].includes(lr), showR = [3,4,6].includes(lr);
+    const twoL = lr === 5 || lr === 4, twoR = lr === 6 || lr === 4;
+    const active = (st.connected && st.is_on_track && (showL || showR || st.rejoin_active)) || PREVIEW;
+    if (!active) {{ el.className = 'wrap hidden'; return; }}
+    el.className = 'wrap visible';
+    const col = (lr === 4 || lr === 5 || lr === 6) ? 'red' : 'amber';
+    const leftHtml = showL ? `<div class="bar ${{col}}"></div>${{twoL ? `<div class="bar sm ${{col}}"></div>` : ''}}` : '';
+    const rightHtml = showR ? `${{twoR ? `<div class="bar sm ${{col}}"></div>` : ''}}<div class="bar ${{col}}"></div>` : '';
+    let mid = '';
+    if (st.rejoin_active || PREVIEW) {{
+      const rs = st.rejoin_active ? st.rejoin_status : 'caution';
+      const lbl = rs === 'hold' ? 'HOLD' : (rs === 'caution' ? 'Caution' : 'Clear');
+      const gap = st.rejoin_gap_sec !== null ? st.rejoin_gap_sec.toFixed(1) : (PREVIEW ? '2.4' : '---');
+      mid = `<div class="pill ${{rs}}"><span>${{lbl}}</span><span>${{gap}}</span></div>`;
+    }}
+    el.innerHTML = `<div class="side">${{leftHtml}}</div><div>${{mid}}</div><div class="side" style="justify-content:flex-end">${{rightHtml}}</div>`;
+  }} catch (e) {{}}
+}}
+setInterval(tick, 60); tick();
+</script></body></html>"""
+
+
+def _html_index(port: int) -> str:
+    rows = "".join(
+        f"<li><b>{label}</b> — <code>http://127.0.0.1:{port}/overlay/{oid}</code> ({w}×{h})</li>"
+        for oid, label, w, h in OBS_OVERLAY_SPECS
+    )
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'><title>Apex AI — OBS Overlays</title>"
+        "<style>body{background:#0e1217;color:#eef3f8;font-family:Segoe UI,sans-serif;padding:24px;} "
+        "code{background:#18202a;color:#56c8ff;padding:3px 7px;border-radius:4px;} li{margin:10px 0;}</style>"
+        f"</head><body><h2>Apex AI — OBS Studio Browser Sources</h2><ul>{rows}</ul>"
+        "<p style='color:#94a3b8'>Dica: adicione <code>?preview=1</code> na URL para testar no OBS com o iRacing fechado.</p>"
+        "</body></html>"
+    )
+
+
+class OBSOverlayServer:
+    """Micro-servidor HTTP local leve (127.0.0.1) para OBS Studio Browser Source."""
+
+    def __init__(
+        self,
+        get_state: Callable[[], RaceState],
+        host: str = "127.0.0.1",
+        port: int = 4747,
+    ) -> None:
+        self._get_state = get_state
+        self.host = host
+        self.port = int(port)
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def is_running(self) -> bool:
+        return self._server is not None and self._thread is not None and self._thread.is_alive()
+
+    def get_overlay_url(self, overlay_id: str) -> str:
+        return f"http://{self.host}:{self.port}/overlay/{overlay_id}"
+
+    def start(self) -> bool:
+        if self.is_running:
+            return True
+        get_state = self._get_state
+        port = self.port
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, _format: str, *_args: Any) -> None:
+                return
+
+            def _send_bytes(self, body: bytes, content_type: str, status: int = HTTPStatus.OK) -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                parsed = urlparse(self.path)
+                path = parsed.path
+                if path == "/api/state":
+                    qs = parse_qs(parsed.query)
+                    want_preview = qs.get("preview", ["0"])[0] == "1"
+                    cur_state = get_state()
+                    data = (
+                        _build_preview_state()
+                        if (want_preview and not cur_state.connected)
+                        else serialize_obs_state(cur_state)
+                    )
+                    payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                    self._send_bytes(payload, "application/json; charset=utf-8")
+                    return
+                if path == "/" or path == "/index.html":
+                    self._send_bytes(_html_index(port).encode("utf-8"), "text/html; charset=utf-8")
+                    return
+                if path == "/overlay/standings":
+                    self._send_bytes(_html_standings().encode("utf-8"), "text/html; charset=utf-8")
+                    return
+                if path == "/overlay/relative":
+                    self._send_bytes(_html_relative().encode("utf-8"), "text/html; charset=utf-8")
+                    return
+                if path == "/overlay/inputs":
+                    self._send_bytes(_html_inputs().encode("utf-8"), "text/html; charset=utf-8")
+                    return
+                if path == "/overlay/spotter":
+                    self._send_bytes(_html_spotter().encode("utf-8"), "text/html; charset=utf-8")
+                    return
+                if path.startswith("/assets/car_logos/"):
+                    fname = Path(path).name
+                    fpath = (_LOGOS_DIR / fname).resolve()
+                    if fpath.parent == _LOGOS_DIR.resolve() and fpath.is_file():
+                        self._send_bytes(fpath.read_bytes(), "image/png")
+                        return
+                if path.startswith("/assets/fonts/"):
+                    fname = Path(path).name
+                    fpath = (_FONTS_DIR / fname).resolve()
+                    if fpath.parent == _FONTS_DIR.resolve() and fpath.is_file():
+                        self._send_bytes(fpath.read_bytes(), "font/ttf")
+                        return
+                self._send_bytes(b"Not Found", "text/plain; charset=utf-8", status=HTTPStatus.NOT_FOUND)
+
+        class _ReusableHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = True
+
+        try:
+            self._server = _ReusableHTTPServer((self.host, self.port), _Handler)
+            self._server.daemon_threads = True
+            self._thread = threading.Thread(target=self._server.serve_forever, name="OBSOverlayServer", daemon=True)
+            self._thread.start()
+            return True
+        except OSError as exc:
+            logger.warning("Nao foi possivel iniciar servidor OBS na porta %s: %s", self.port, exc)
+            self._server = None
+            self._thread = None
+            return False
+
+    def stop(self) -> None:
+        if self._server is not None:
+            try:
+                self._server.shutdown()
+                self._server.server_close()
+            except Exception:
+                pass
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+            self._thread = None

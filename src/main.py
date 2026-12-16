@@ -20,6 +20,7 @@ from src.audio.tts_client import EdgeTTSClient, create_tts_client
 from src.audio.voice_listener import WakeWordVoiceListener
 from src.input.hotkeys import HotkeyManager
 from src.input.ptt import PushToTalkMonitor
+from src.obs.overlay_server import OBSOverlayServer
 from src.rules.engine import DEFAULT_ENABLED_RULES, RulesConfig, RulesEngine
 from src.telemetry.base import TelemetryClient
 from src.telemetry.lap_analyzer import LapCornerAnalyzer
@@ -148,6 +149,13 @@ class RaceEngineerApp:
         )
         self._voice_autostart = bool(voice_enabled)
 
+        obs_cfg = settings.get("obs") if isinstance(settings.get("obs"), dict) else {}
+        self._obs_enabled = bool(obs_cfg.get("enabled", True))
+        self.obs_server = OBSOverlayServer(
+            get_state=lambda: self.latest_state,
+            port=int(obs_cfg.get("port", 4747)),
+        )
+
     def _current_radio_log_path(self) -> Path:
         state = self.latest_state
         if state.connected and state.car_name != "Unknown" and state.track_name != "Unknown":
@@ -244,6 +252,11 @@ class RaceEngineerApp:
                 "rules": dict(self.rules.config.enabled_rules),
             },
             "overlays": dict(ov_raw),
+            "obs": {
+                "enabled": self._obs_enabled,
+                "running": self.obs_server.is_running,
+                "port": self.obs_server.port,
+            },
         }
 
     def apply_settings_update(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -307,6 +320,23 @@ class RaceEngineerApp:
                 except Exception:
                     pass
 
+        obs_patch = patch.get("obs")
+        if isinstance(obs_patch, dict):
+            want_obs = bool(obs_patch.get("enabled", self._obs_enabled))
+            new_port = int(obs_patch.get("port", self.obs_server.port))
+            port_changed = new_port != self.obs_server.port
+            if port_changed and self.obs_server.is_running:
+                self.obs_server.stop()
+            self.obs_server.port = new_port
+            self._obs_enabled = want_obs
+            if want_obs and not self.obs_server.is_running:
+                self.obs_server.start()
+            elif not want_obs and self.obs_server.is_running:
+                self.obs_server.stop()
+            obs_cfg = self.settings.setdefault("obs", {})
+            obs_cfg["enabled"] = self._obs_enabled
+            obs_cfg["port"] = self.obs_server.port
+
         try:
             with self.config_path.open("w", encoding="utf-8") as fh:
                 yaml.safe_dump(self.settings, fh, sort_keys=False, allow_unicode=True)
@@ -340,8 +370,11 @@ class RaceEngineerApp:
         if self._voice_autostart and self.voice is not None:
             self.voice.start()
         self._sync_ptt_running()
+        if self._obs_enabled:
+            self.obs_server.start()
 
     def stop(self) -> None:
+        self.obs_server.stop()
         self.ptt.stop()
         if self.voice is not None:
             self.voice.stop()

@@ -64,7 +64,8 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
 │   ├── ui/desktop/         # PitWallWindow, overlays transparentes, widgets e configurações
 │   └── main.py             # Orquestrador principal
 ├── tests/                  # Testes automatizados (pytest)
-├── abrir_engenheiro.bat    # Atalho direto para Windows (modo iRacing)
+├── abrir_engenheiro.bat      # Atalho Windows com verificação de ambiente (modo iRacing)
+├── abrir_engenheiro_mock.bat # Atalho Windows com verificação de ambiente (modo Mock)
 └── requirements.txt
 ```
 
@@ -83,11 +84,11 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
 
 ## Como Usar
 
-* **Com o iRacing aberto:** dê duplo clique em `abrir_engenheiro.bat` ou execute:
+* **Com o iRacing aberto:** dê duplo clique em `abrir_engenheiro.bat` (verifica Python 3.11+, `.venv` e dependências automaticamente, oferecendo criar/instalar se faltar algo) ou execute:
   ```powershell
   .\.venv\Scripts\python.exe -m src.main --mode iracing
   ```
-* **Sem o iRacing (simulador mock integrado):**
+* **Sem o iRacing (simulador mock integrado):** dê duplo clique em `abrir_engenheiro_mock.bat` ou execute:
   ```powershell
   .\.venv\Scripts\python.exe -m src.main --mode mock
   ```

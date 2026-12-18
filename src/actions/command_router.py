@@ -7,7 +7,7 @@ from typing import Any
 import unicodedata
 
 from src.actions.pit_controller import PitController
-from src.telemetry.state import RaceState
+from src.telemetry.state import RaceState, decode_pit_service_plan
 
 
 VALID_OVERLAY_IDS = ("standings", "relative", "spotter_rejoin", "inputs")
@@ -24,6 +24,7 @@ ALLOWED_ACTIONS = {
     "set_fuel_auto",
     "clear_fuel",
     "change_tires",
+    "set_tire_compound",
     "clear_tires",
     "tearoff_windshield",
     "fast_repair",
@@ -155,7 +156,50 @@ class CommandRouter:
                 liters = int(m_fuel.group(1))
                 actions.append(CommandAction("set_fuel", {"liters": liters}))
 
-        if any(p in norm for p in ("sem pneu", "nao troca pneu", "nao trocar pneu", "limpa pneu", "limpar pneu", "tira pneu")):
+        # Selecao de composto de pneu (Dry/Slick vs Wet/Chuva) para o box
+        wants_pit_tire_intent = any(
+            w in norm
+            for w in ("box", "pit", "coloca", "colocar", "troca", "trocar", "usar", "use", "bota", "botar", "poe", "por", "muda", "mudar", "seleciona", "selecionar", "marca", "marcar")
+        )
+        compound_selected: str | None = None
+        if wants_pit_tire_intent and any(
+            p in norm
+            for p in (
+                "pneu de pista seca",
+                "pneus de pista seca",
+                "pneu pista seca",
+                "pneus pista seca",
+                "pneu seco",
+                "pneus secos",
+                "composto seco",
+                "slick",
+                "slicks",
+                "composto dry",
+                "pneu dry",
+                "pneus dry",
+            )
+        ):
+            compound_selected = "dry"
+        elif wants_pit_tire_intent and any(
+            p in norm
+            for p in (
+                "pneu de chuva",
+                "pneus de chuva",
+                "pneu chuva",
+                "pneus chuva",
+                "composto chuva",
+                "composto de chuva",
+                "composto wet",
+                "pneu wet",
+                "pneus wet",
+            )
+        ):
+            compound_selected = "wet"
+
+        if compound_selected is not None:
+            actions.append(CommandAction("set_tire_compound", {"compound": compound_selected}))
+            actions.append(CommandAction("change_tires", {"lf": True, "rf": True, "lr": True, "rr": True}))
+        elif any(p in norm for p in ("sem pneu", "nao troca pneu", "nao trocar pneu", "limpa pneu", "limpar pneu", "tira pneu")):
             actions.append(CommandAction("clear_tires"))
         elif any(p in norm for p in ("quatro pneus", "4 pneus", "todos os pneus", "troca pneu", "trocar pneu", "pneus novos")):
             if any(p in norm for p in ("dianteiro", "frente")):
@@ -188,6 +232,23 @@ class CommandRouter:
             macro_id = int(m_chat.group(1))
             if 1 <= macro_id <= 15:
                 actions.append(CommandAction("send_chat_macro", {"macro_index": macro_id}))
+        elif any(
+            p in norm
+            for p in (
+                "box nessa volta",
+                "box nesta volta",
+                "entrar no box nessa volta",
+                "entrar no box nesta volta",
+                "vou entrar no box",
+                "vou pro box",
+                "entrando no box",
+                "entrando nos boxes",
+                "box agora",
+                "pit nessa volta",
+                "pit nesta volta",
+            )
+        ):
+            actions.append(CommandAction("send_chat_macro", {"macro_index": 1}))
         elif any(p in norm for p in ("avisa", "avisar", "manda no chat", "fala no chat", "escreve no chat", "chat")):
             if any(p in norm for p in ("entrando no box", "entrando nos boxes", "entrar no box", "entrar nos boxes")):
                 actions.append(CommandAction("send_chat_macro", {"macro_index": 1}))
@@ -292,6 +353,11 @@ class CommandRouter:
                         },
                     )
                 )
+            elif name == "set_tire_compound":
+                raw_comp = str(params.get("compound") or "").strip().lower()
+                if raw_comp in ("dry", "wet", "seco", "chuva", "slick", "rain", "soft", "medium", "hard"):
+                    norm_comp = "wet" if raw_comp in ("wet", "chuva", "rain") else ("dry" if raw_comp in ("dry", "seco", "slick") else raw_comp)
+                    validated.append(CommandAction("set_tire_compound", {"compound": norm_comp}))
             elif name == "send_chat_macro":
                 try:
                     idx = int(params.get("macro_index", 0))
@@ -372,6 +438,11 @@ class CommandRouter:
                         executed.append(f"{liters:.0f} litros calculados até o fim")
                     else:
                         executed.append("combustível ainda sem média para cálculo automático")
+                elif act.name == "set_tire_compound":
+                    comp = str(act.params.get("compound", "dry")).lower()
+                    pit.set_tire_compound(comp)
+                    comp_lbl = "pneu de pista seca (Dry)" if comp == "dry" else ("pneu de chuva (Wet)" if comp == "wet" else f"composto {comp}")
+                    executed.append(f"composto selecionado: {comp_lbl}")
                 elif act.name == "clear_tires":
                     pit.clear_tires()
                     executed.append("troca de pneus desmarcada")
@@ -427,6 +498,26 @@ class CommandRouter:
 
         if executed and executed[0] == "serviços de box limpos" and len(executed) > 1:
             reply = "Confirmado: demais serviços de box desmarcados, apenas " + ", ".join(executed[1:]) + "."
+        elif len(actions) == 1 and actions[0].name == "send_chat_macro" and actions[0].params.get("macro_index") == 1:
+            plan = decode_pit_service_plan(
+                state.pit.pit_sv_flags,
+                state.pit.pit_sv_fuel_l,
+                state.pit.pit_sv_tire_compound,
+            )
+            parts: list[str] = []
+            if plan["fuel_enabled"]:
+                parts.append(f"{plan['fuel_liters']:.0f} litros")
+            if plan["tires"]:
+                t_txt = plan["tires_summary"]
+                if plan.get("tire_compound"):
+                    t_txt += f" ({plan['tire_compound']})"
+                parts.append(t_txt)
+            if plan["windshield_tearoff"]:
+                parts.append("para-brisa")
+            if plan["fast_repair"]:
+                parts.append("reparo rápido")
+            svc_txt = ", ".join(parts) if parts else "sem serviços extras marcados"
+            reply = f"Box nesta volta confirmado e avisado no chat. Programado: {svc_txt}."
         else:
             reply = "Confirmado: " + ", ".join(executed) + "."
         return RoutedExecution(handled=True, reply=reply, executed_descriptions=executed)

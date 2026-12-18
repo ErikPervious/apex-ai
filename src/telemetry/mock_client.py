@@ -91,6 +91,7 @@ class MockTelemetryClient(TelemetryClient):
         self._player_start_pos = 7
         self.simulate_rejoin_event = False
         self.simulate_spotter_lr: int | None = None
+        self._pit_sv_tire_compound: int | None = 0
 
     @property
     def is_connected(self) -> bool:
@@ -134,6 +135,8 @@ class MockTelemetryClient(TelemetryClient):
             self._pit_sv_flags |= 0x20
         elif m == "fr":
             self._pit_sv_flags |= 0x40
+        elif m == "tc":
+            self._pit_sv_tire_compound = int(value)
 
     def _advance_simulation(self) -> None:
         now = time.monotonic()
@@ -447,6 +450,7 @@ class MockTelemetryClient(TelemetryClient):
                 fast_repairs_remaining=1,
                 pit_sv_flags=self._pit_sv_flags,
                 pit_sv_fuel_l=self._pit_sv_fuel_l,
+                pit_sv_tire_compound=self._pit_sv_tire_compound,
             ),
             inputs=DriverInputState(
                 throttle=max(0.0, min(1.0, 0.5 + 0.5 * math.sin(phase * 3.0 + 0.4))),

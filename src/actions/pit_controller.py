@@ -184,6 +184,28 @@ class PitController:
     def change_right_tires(self) -> list[PitCommandRecord]:
         return self.change_tires(rf=True, rr=True, clear_first=True)
 
+    def set_tire_compound(self, compound: str | int) -> PitCommandRecord:
+        """Seleciona o composto de pneu no box via irsdk_PitCommand_TC (0=Dry/Slick, 1=Wet/Chuva)."""
+        if isinstance(compound, int):
+            idx = max(0, min(5, compound))
+        else:
+            key = str(compound).strip().lower()
+            compound_map = {
+                "dry": 0,
+                "seco": 0,
+                "slick": 0,
+                "soft": 0,
+                "wet": 1,
+                "chuva": 1,
+                "rain": 1,
+                "medium": 1,
+                "hard": 2,
+            }
+            idx = compound_map.get(key, 0)
+        rec = self._send_pit_command("tc", idx)
+        self._announce("pit_confirmed")
+        return rec
+
     def tearoff_windshield(self) -> PitCommandRecord:
         """Ativa limpeza do para-brisa (tearoff)."""
         rec = self._send_pit_command("ws", 0)

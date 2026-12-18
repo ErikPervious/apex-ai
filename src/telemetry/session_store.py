@@ -127,7 +127,25 @@ class SessionStore:
         profile["updated_at"] = datetime.now().isoformat(timespec="seconds")
 
         clean_laps = [l for l in laps if l.get("clean") and l.get("lap_time_sec")]
-        lap_times = [float(l["lap_time_sec"]) for l in clean_laps if float(l["lap_time_sec"]) > 15.0]
+        raw_times = [float(l["lap_time_sec"]) for l in clean_laps if float(l["lap_time_sec"]) > 15.0]
+
+        # Protecao contra voltas anomalas (ex.: Active Reset) comparando contra mediana da sessao/perfil
+        existing_avgs = [
+            float(s["avg_clean_lap_sec"])
+            for s in profile.get("sessions", [])
+            if s.get("file") != f"{env}/{session_file.name}" and s.get("avg_clean_lap_sec")
+        ]
+        ref_pool = existing_avgs + raw_times
+        ref_median = statistics.median(ref_pool) if ref_pool else None
+        if ref_median is not None and ref_median > 20.0:
+            min_valid_t = ref_median * 0.65
+            clean_laps = [
+                l for l in clean_laps if float(l["lap_time_sec"]) >= min_valid_t
+            ]
+            lap_times = [float(l["lap_time_sec"]) for l in clean_laps]
+        else:
+            lap_times = raw_times
+
         fuel_vals = [float(l["fuel_used_l"]) for l in laps if l.get("fuel_used_l")]
         abs_vals = [float(l.get("abs_ratio", 0.0)) * 100.0 for l in clean_laps]
 

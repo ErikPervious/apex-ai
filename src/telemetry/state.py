@@ -120,6 +120,7 @@ class PitState:
     fast_repairs_remaining: int = 0
     pit_sv_flags: int = 0
     pit_sv_fuel_l: float = 0.0
+    pit_sv_tire_compound: int | None = None  # 0=Dry/Soft, 1=Wet/Medium (conforme carro)
 
 
 @dataclass(slots=True)
@@ -389,6 +390,7 @@ class RaceState:
                 "scheduled_pit_service": decode_pit_service_plan(
                     self.pit.pit_sv_flags,
                     self.pit.pit_sv_fuel_l,
+                    self.pit.pit_sv_tire_compound,
                 ),
             },
             "incidents": {
@@ -418,8 +420,12 @@ class RaceState:
         }
 
 
-def decode_pit_service_plan(pit_sv_flags: int, pit_sv_fuel_l: float) -> dict[str, Any]:
-    """Decodifica a programacao oficial atual do Black Box de pit (irsdk_PitSvFlags + PitSvFuel)."""
+def decode_pit_service_plan(
+    pit_sv_flags: int,
+    pit_sv_fuel_l: float,
+    pit_sv_tire_compound: int | None = None,
+) -> dict[str, Any]:
+    """Decodifica a programacao oficial atual do Black Box de pit (irsdk_PitSvFlags + PitSvFuel + PitSvTireCompound)."""
     flags = int(pit_sv_flags or 0)
     lf = bool(flags & 0x01)
     rf = bool(flags & 0x02)
@@ -445,12 +451,19 @@ def decode_pit_service_plan(pit_sv_flags: int, pit_sv_fuel_l: float) -> dict[str
     else:
         tires_summary = "nenhum pneu"
 
+    compound_label: str | None = None
+    if pit_sv_tire_compound is not None and pit_sv_tire_compound >= 0:
+        compound_label = {0: "Dry (pista seca)", 1: "Wet (chuva)"}.get(
+            int(pit_sv_tire_compound), f"composto #{int(pit_sv_tire_compound)}"
+        )
+
     liters = round(max(0.0, float(pit_sv_fuel_l or 0.0)), 1) if fuel_on else 0.0
     return {
         "fuel_enabled": fuel_on,
         "fuel_liters": liters,
         "tires": wheels,
         "tires_summary": tires_summary,
+        "tire_compound": compound_label,
         "windshield_tearoff": ws_on,
         "fast_repair": fr_on,
         "has_any_service": bool(fuel_on or wheels or ws_on or fr_on),

@@ -114,11 +114,15 @@ class LapCornerAnalyzer:
         self._radio_file: Path | None = None
 
         self._current_lap: int = -1
+        self._virtual_lap: int = 0
         self._current_samples: list[TelemetrySample] = []
         self._current_lap_had_pit: bool = False
         self._current_lap_had_offtrack: bool = False
+        self._current_lap_had_reset: bool = False
         self._lap_start_fuel: float | None = None
+        self._lap_wall_start: float = 0.0
         self._last_dist_pct: float = 0.0
+        self._last_lap_time_sample: float = 0.0
 
         self._corners: list[CornerDef] = []
         self._evaluated_corners_this_lap: set[int] = set()
@@ -178,11 +182,15 @@ class LapCornerAnalyzer:
     def reset(self) -> None:
         with self._lock:
             self._current_lap = -1
+            self._virtual_lap = 0
             self._current_samples.clear()
             self._current_lap_had_pit = False
             self._current_lap_had_offtrack = False
+            self._current_lap_had_reset = False
             self._lap_start_fuel = None
+            self._lap_wall_start = 0.0
             self._last_dist_pct = 0.0
+            self._last_lap_time_sample = 0.0
             self._corners.clear()
             self._evaluated_corners_this_lap.clear()
             self._history_by_corner.clear()
@@ -217,7 +225,9 @@ class LapCornerAnalyzer:
                 self._session_file = None
                 self._radio_file = None
                 self._current_lap = -1
+                self._virtual_lap = 0
                 self._current_samples = []
+                self._current_lap_had_reset = False
                 self._evaluated_corners_this_lap.clear()
             elif session_changed or subsession_changed:
                 self._history_by_corner.clear()
@@ -225,7 +235,9 @@ class LapCornerAnalyzer:
                 self._session_file = None
                 self._radio_file = None
                 self._current_lap = -1
+                self._virtual_lap = 0
                 self._current_samples = []
+                self._current_lap_had_reset = False
                 self._evaluated_corners_this_lap.clear()
             if state.track_name != "Unknown":
                 self._track_name = state.track_name
@@ -242,27 +254,64 @@ class LapCornerAnalyzer:
 
             lap = state.timing.current_lap
             dist = state.timing.lap_dist_pct
+            cur_lt = state.timing.current_lap_time_sec
             in_pit = state.pit.on_pit_road or state.pit.in_pit_stall
             on_track = state.incidents.track_surface == TrackSurface.ON_TRACK and not in_pit
+            now_mono = time.monotonic()
 
             if self._current_lap == -1:
                 self._current_lap = lap
+                self._virtual_lap = max(1, lap) if lap > 0 else 1
                 self._lap_start_fuel = state.fuel.level_l
+                self._lap_wall_start = now_mono
                 self._last_dist_pct = dist
+                self._last_lap_time_sample = cur_lt
+                self._current_lap_had_reset = False
 
-            if lap > self._current_lap:
+            # Detecta cruzamento normal da linha de chegada mesmo quando SDK mantem Lap == 0 (ex.: Lone Qualify)
+            crossed_finish_same_lap = (
+                lap == self._current_lap
+                and self._last_dist_pct > 0.85
+                and dist < 0.15
+                and len(self._current_samples) >= 40
+            )
+
+            if lap > self._current_lap or crossed_finish_same_lap:
                 self._finalize_lap(state)
                 self._current_lap = lap
+                self._virtual_lap = lap if lap > 0 else (self._virtual_lap + 1)
                 self._current_samples = []
                 self._current_lap_had_pit = in_pit
                 self._current_lap_had_offtrack = False
+                self._current_lap_had_reset = False
                 self._evaluated_corners_this_lap.clear()
                 self._lap_start_fuel = state.fuel.level_l
+                self._lap_wall_start = now_mono
+                self._last_lap_time_sample = cur_lt
             elif lap < self._current_lap:
                 self._current_lap = lap
+                self._virtual_lap = max(1, lap) if lap > 0 else 1
                 self._current_samples = []
+                self._current_lap_had_reset = True
                 self._evaluated_corners_this_lap.clear()
                 self._lap_start_fuel = state.fuel.level_l
+                self._lap_wall_start = now_mono
+                self._last_lap_time_sample = cur_lt
+            else:
+                # Detecta Active Reset / teleporte no meio da volta (salto brusco de distancia ou relogio voltando)
+                dist_delta = dist - self._last_dist_pct
+                is_normal_wrap = self._last_dist_pct > 0.85 and dist < 0.15
+                if not is_normal_wrap and (dist_delta < -0.02 or dist_delta > 0.08):
+                    self._current_lap_had_reset = True
+                    # Descarta amostras anteriores ao teleporte para nao contaminar curvas com tempo falso
+                    self._current_samples = []
+                    self._evaluated_corners_this_lap.clear()
+                    self._lap_wall_start = now_mono
+                elif self._last_lap_time_sample > 2.0 and cur_lt > 0.0 and cur_lt < self._last_lap_time_sample - 0.5:
+                    self._current_lap_had_reset = True
+                    self._current_samples = []
+                    self._evaluated_corners_this_lap.clear()
+                    self._lap_wall_start = now_mono
 
             if in_pit:
                 self._current_lap_had_pit = True
@@ -270,10 +319,11 @@ class LapCornerAnalyzer:
                 self._current_lap_had_offtrack = True
 
             if state.speed_kph > 2.0 or self._current_samples:
+                eff_lt = cur_lt if cur_lt > 0.0 else max(0.0, now_mono - self._lap_wall_start)
                 self._current_samples.append(
                     TelemetrySample(
                         dist_pct=dist,
-                        lap_time_sec=state.timing.current_lap_time_sec,
+                        lap_time_sec=eff_lt,
                         speed_kph=state.speed_kph,
                         throttle=state.inputs.throttle,
                         brake=state.inputs.brake,
@@ -285,14 +335,15 @@ class LapCornerAnalyzer:
                 )
 
             callout: CoachingCallout | None = None
-            if self._corners and not in_pit:
+            eff_lap_num = lap if lap > 0 else self._virtual_lap
+            if self._corners and not in_pit and not self._current_lap_had_reset:
                 prev_d = self._last_dist_pct
                 for corner in self._corners:
                     if corner.corner_id in self._evaluated_corners_this_lap:
                         continue
                     if prev_d < corner.exit_end_pct <= dist and (dist - prev_d) < 0.15:
                         self._evaluated_corners_this_lap.add(corner.corner_id)
-                        cpass = self._analyze_corner_pass(corner, self._current_samples, lap)
+                        cpass = self._analyze_corner_pass(corner, self._current_samples, eff_lap_num)
                         if cpass is not None:
                             callout = self._evaluate_live_callout(cpass, state)
                             if cpass.clean:
@@ -300,6 +351,7 @@ class LapCornerAnalyzer:
                             break
 
             self._last_dist_pct = dist
+            self._last_lap_time_sample = cur_lt
             return callout
 
     def _finalize_lap(self, next_state: RaceState) -> None:
@@ -309,41 +361,55 @@ class LapCornerAnalyzer:
 
         min_d = min(s.dist_pct for s in samples)
         max_d = max(s.dist_pct for s in samples)
-        full_lap = min_d < 0.08 and max_d > 0.90
-        clean_lap = full_lap and not self._current_lap_had_pit and not self._current_lap_had_offtrack
+        covered_deciles = len({min(9, max(0, int(s.dist_pct * 10))) for s in samples})
+        full_lap = min_d < 0.08 and max_d > 0.90 and covered_deciles >= 9 and not self._current_lap_had_reset
+
+        # Tempo real da volta recem-finalizada (evita atraso de 1-2 ticks do LapLastLapTime na SDK e fallback quando Lap==0)
+        t_span = samples[-1].lap_time_sec - samples[0].lap_time_sec
+        wall_span = time.monotonic() - self._lap_wall_start if self._lap_wall_start > 0 else 0.0
+        if samples[-1].lap_time_sec > 15.0 and min_d < 0.08:
+            lap_time: float | None = round(samples[-1].lap_time_sec, 3)
+        elif t_span > 15.0:
+            lap_time = round(t_span, 3)
+        elif full_lap and 15.0 < wall_span < 600.0:
+            lap_time = round(wall_span, 3)
+        else:
+            lap_time = None
+
+        # Filtra voltas impossivelmente curtas contra a mediana ja conhecida da sessao (protecao extra contra reset)
+        known_clean_times = [l.lap_time_sec for l in self._laps if l.clean and l.lap_time_sec and l.lap_time_sec > 15.0]
+        if lap_time is not None and len(known_clean_times) >= 2:
+            med_t = statistics.median(known_clean_times)
+            if lap_time < med_t * 0.65:
+                full_lap = False
+
+        clean_lap = full_lap and lap_time is not None and not self._current_lap_had_pit and not self._current_lap_had_offtrack
 
         if not self._corners and full_lap and not self._current_lap_had_pit:
             detected = self._detect_corners_from_lap(samples)
             if detected:
                 self._corners = detected
 
+        eff_lap_num = self._current_lap if self._current_lap > 0 else max(1, self._virtual_lap)
         lap_corners: list[CornerPass] = []
-        for corner in self._corners:
-            cpass = self._analyze_corner_pass(corner, samples, self._current_lap)
-            if cpass is not None:
-                lap_corners.append(cpass)
-                if corner.corner_id not in self._evaluated_corners_this_lap and cpass.clean and not self._current_lap_had_pit:
-                    self._history_by_corner.setdefault(corner.corner_id, []).append(cpass)
-
-        # Tempo real da volta recem-finalizada (evita atraso de 1-2 ticks do LapLastLapTime na SDK)
-        t_span = samples[-1].lap_time_sec - samples[0].lap_time_sec
-        if samples[-1].lap_time_sec > 15.0 and min_d < 0.08:
-            lap_time = round(samples[-1].lap_time_sec, 3)
-        elif t_span > 15.0:
-            lap_time = round(t_span, 3)
-        else:
-            lap_time = None
+        if not self._current_lap_had_reset:
+            for corner in self._corners:
+                cpass = self._analyze_corner_pass(corner, samples, eff_lap_num)
+                if cpass is not None:
+                    lap_corners.append(cpass)
+                    if corner.corner_id not in self._evaluated_corners_this_lap and cpass.clean and not self._current_lap_had_pit:
+                        self._history_by_corner.setdefault(corner.corner_id, []).append(cpass)
 
         fuel_used = None
-        if self._lap_start_fuel is not None and not self._current_lap_had_pit:
+        if self._lap_start_fuel is not None and not self._current_lap_had_pit and full_lap:
             diff = self._lap_start_fuel - next_state.fuel.level_l
             if 0.05 < diff < 25.0:
                 fuel_used = round(diff, 3)
 
         abs_ratio = sum(1 for s in samples if s.abs_active) / len(samples)
         rec = LapRecord(
-            lap=self._current_lap,
-            lap_time_sec=round(lap_time, 3) if lap_time else None,
+            lap=eff_lap_num,
+            lap_time_sec=round(lap_time, 3) if (lap_time and full_lap) else None,
             clean=clean_lap,
             in_pit=self._current_lap_had_pit,
             max_speed_kph=round(max(s.speed_kph for s in samples), 1),
@@ -356,14 +422,17 @@ class LapCornerAnalyzer:
 
     @staticmethod
     def _detect_corners_from_lap(samples: list[TelemetrySample]) -> list[CornerDef]:
-        """Detecta automaticamente curvas e apexes pela curva de velocidade vs distancia da pista."""
+        """Detecta curvas de frenagem (vales de velocidade) e curvas de alta (picos de esterco)."""
         bins = 200  # resolucao de 0.5% da pista
-        buckets: list[list[float]] = [[] for _ in range(bins)]
+        speed_buckets: list[list[float]] = [[] for _ in range(bins)]
+        steer_buckets: list[list[float]] = [[] for _ in range(bins)]
         for s in samples:
             idx = min(bins - 1, max(0, int(s.dist_pct * bins)))
-            buckets[idx].append(s.speed_kph)
+            speed_buckets[idx].append(s.speed_kph)
+            steer_buckets[idx].append(abs(s.steering_rad))
 
-        raw = [sum(b) / len(b) if b else -1.0 for b in buckets]
+        raw = [sum(b) / len(b) if b else -1.0 for b in speed_buckets]
+        raw_steer = [sum(b) / len(b) if b else -1.0 for b in steer_buckets]
         valid_indices = [i for i, v in enumerate(raw) if v >= 0]
         if len(valid_indices) < 40:
             return []
@@ -371,30 +440,47 @@ class LapCornerAnalyzer:
             if raw[i] < 0:
                 nearest = min(valid_indices, key=lambda vi: abs(vi - i))
                 raw[i] = raw[nearest]
+                raw_steer[i] = raw_steer[nearest]
 
         # Suavizacao circular (janela de 5 bins = 2.5% da pista)
         smooth = []
+        smooth_steer = []
         for i in range(bins):
             vals = [raw[(i + d) % bins] for d in (-2, -1, 0, 1, 2)]
+            svals = [raw_steer[(i + d) % bins] for d in (-2, -1, 0, 1, 2)]
             smooth.append(sum(vals) / len(vals))
+            smooth_steer.append(sum(svals) / len(svals))
 
-        minima: list[int] = []
+        # 1. Curvas com queda de velocidade (frenagem / media velocidade)
+        apex_indices: list[int] = []
         win = 6  # +-3% da pista
         for i in range(4, bins - 4):
             v = smooth[i]
             left_max = max(smooth[max(0, i - 16) : i])
             right_max = max(smooth[i + 1 : min(bins, i + 17)])
             local_min = min(smooth[max(0, i - win) : min(bins, i + win + 1)])
-            if v <= local_min + 0.05 and (left_max - v) >= 18.0 and (right_max - v) >= 12.0:
-                if not minima or (i - minima[-1]) >= 8:  # separacao minima de 4%
-                    minima.append(i)
-                elif v < smooth[minima[-1]]:
-                    minima[-1] = i
+            if v <= local_min + 0.05 and (left_max - v) >= 16.0 and (right_max - v) >= 10.0:
+                if not apex_indices or (i - apex_indices[-1]) >= 8:  # separacao minima de 4%
+                    apex_indices.append(i)
+                elif v < smooth[apex_indices[-1]]:
+                    apex_indices[-1] = i
+
+        # 2. Curvas de alta velocidade (picos claros de esterco >= 0.16 rad / ~9 graus sem frenagem forte)
+        for i in range(6, bins - 6):
+            st = smooth_steer[i]
+            if st < 0.16 or smooth[i] < 75.0:
+                continue
+            local_max = max(smooth_steer[max(0, i - win) : min(bins, i + win + 1)])
+            if st >= local_max - 0.005:
+                if all(abs(i - existing) >= 9 for existing in apex_indices):
+                    apex_indices.append(i)
+
+        apex_indices.sort()
 
         corners: list[CornerDef] = []
-        for cid, m_idx in enumerate(minima, start=1):
+        for cid, m_idx in enumerate(apex_indices, start=1):
             # Ponto de entrada: recua ate o pico de velocidade anterior (max 9% da pista)
-            entry_idx = m_idx
+            entry_idx = max(1, m_idx - 6)
             best_v = smooth[m_idx]
             for back in range(1, 19):
                 j = m_idx - back
@@ -405,9 +491,11 @@ class LapCornerAnalyzer:
                     entry_idx = j
                 elif smooth[j] < best_v - 4.0:
                     break
+            if m_idx - entry_idx < 3:
+                entry_idx = max(1, m_idx - 5)
 
             # Ponto de saida: avanca apos o apex ate retomar velocidade (4% a 8% da pista)
-            exit_idx = min(bins - 2, m_idx + 10)
+            exit_idx = min(bins - 2, m_idx + 8)
             for fwd in range(4, 15):
                 j = m_idx + fwd
                 if j >= bins - 1:
@@ -418,6 +506,8 @@ class LapCornerAnalyzer:
 
             if corners and (entry_idx / bins) < corners[-1].exit_end_pct:
                 entry_idx = int(corners[-1].exit_end_pct * bins)
+            if exit_idx <= entry_idx + 2:
+                exit_idx = min(bins - 2, entry_idx + 5)
 
             corners.append(
                 CornerDef(
@@ -442,8 +532,17 @@ class LapCornerAnalyzer:
         if len(seg) < 5:
             return None
 
+        # Exige cobertura real da entrada ate a saida da curva (evita passagens abortadas por Active Reset)
+        span_needed = max(0.015, (corner.exit_end_pct - corner.entry_start_pct) * 0.65)
+        if (seg[-1].dist_pct - seg[0].dist_pct) < span_needed:
+            return None
+        for idx in range(1, len(seg)):
+            step_d = seg[idx].dist_pct - seg[idx - 1].dist_pct
+            if step_d < -0.01 or step_d > 0.06:
+                return None
+
         seg_time = seg[-1].lap_time_sec - seg[0].lap_time_sec
-        if seg_time <= 0.3 or seg_time > 35.0:
+        if seg_time <= 0.4 or seg_time > 35.0:
             return None
 
         apex_sample = min(seg, key=lambda s: s.speed_kph)
@@ -595,6 +694,7 @@ class LapCornerAnalyzer:
             strongest = max(corners, key=lambda c: c["best_exit"]["exit_kph"])
             return {
                 "corners_detected": len(self._corners),
+                "mapped_corner_zones_only": True,
                 "clean_laps": sum(1 for l in self._laps if l.clean),
                 "top_gain_opportunities": [
                     {

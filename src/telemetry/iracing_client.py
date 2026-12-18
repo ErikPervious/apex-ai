@@ -58,6 +58,7 @@ class IRacingClient(TelemetryClient):
         self._stale_tick_timeout_sec: float = 2.0
 
         self._last_session_info_update: int = -1
+        self._last_session_num: int = -1
         self._drivers_by_idx: dict[int, dict[str, Any]] = {}
         self._track_name: str = "Unknown"
         self._car_name: str = "Unknown"
@@ -76,6 +77,7 @@ class IRacingClient(TelemetryClient):
         self._car_out_lap: dict[int, bool] = {}
 
         self._last_lap_seen: int = -1
+        self._last_player_dist_pct: float = 0.0
         self._lap_start_fuel_l: float | None = None
         self._lap_fuel_history: deque[float] = deque(maxlen=self._fuel_avg_window_laps)
         self._last_lap_fuel_used: float | None = None
@@ -139,6 +141,7 @@ class IRacingClient(TelemetryClient):
 
     def _reset_session_tracking(self) -> None:
         self._last_session_info_update = -1
+        self._last_session_num = -1
         self._drivers_by_idx.clear()
         self._start_pos_by_idx.clear()
         self._car_stint_laps.clear()
@@ -146,6 +149,7 @@ class IRacingClient(TelemetryClient):
         self._car_was_in_pit.clear()
         self._car_out_lap.clear()
         self._last_lap_seen = -1
+        self._last_player_dist_pct = 0.0
         self._lap_start_fuel_l = None
         self._lap_fuel_history.clear()
         self._last_lap_fuel_used = None
@@ -169,9 +173,24 @@ class IRacingClient(TelemetryClient):
         if self._ir is None:
             return
 
+        session_num = int(self._get("SessionNum", 0) or 0)
+        session_num_changed = session_num != self._last_session_num
         update_id = self._ir.get_session_info_update_by_key("DriverInfo")
-        if update_id is not None and update_id == self._last_session_info_update and self._drivers_by_idx:
+        if (
+            not session_num_changed
+            and update_id is not None
+            and update_id == self._last_session_info_update
+            and self._drivers_by_idx
+        ):
             return
+
+        if session_num_changed and self._last_session_num != -1:
+            self._start_pos_by_idx.clear()
+            self._last_lap_seen = -1
+            self._last_player_dist_pct = 0.0
+            self._stint_laps = 0
+            self._lap_start_fuel_l = None
+        self._last_session_num = session_num
 
         driver_info = self._get("DriverInfo") or {}
         weekend_info = self._get("WeekendInfo") or {}
@@ -266,6 +285,7 @@ class IRacingClient(TelemetryClient):
         last_lap_time: float | None,
         on_pit_road: bool,
         in_pit_stall: bool,
+        lap_dist_pct: float = 0.0,
     ) -> None:
         if in_pit_stall and not self._was_in_pit_stall:
             self._pit_stops_count += 1
@@ -284,10 +304,17 @@ class IRacingClient(TelemetryClient):
             self._last_recorded_lap_time = last_lap_time
             self._recent_lap_times.append(last_lap_time)
 
+        wrapped_finish = (
+            self._last_lap_seen != -1
+            and current_lap == self._last_lap_seen
+            and self._last_player_dist_pct > 0.85
+            and 0.0 <= lap_dist_pct < 0.15
+        )
+
         if self._last_lap_seen == -1:
             self._last_lap_seen = current_lap
             self._lap_start_fuel_l = fuel_level_l
-        elif current_lap > self._last_lap_seen:
+        elif current_lap > self._last_lap_seen or wrapped_finish:
             if self._lap_start_fuel_l is not None and not self._was_on_pit_road and not on_pit_road:
                 used = self._lap_start_fuel_l - fuel_level_l
                 if 0.05 < used < 25.0:
@@ -302,6 +329,7 @@ class IRacingClient(TelemetryClient):
             self._lap_start_fuel_l = fuel_level_l
             self._stint_laps = 0
 
+        self._last_player_dist_pct = lap_dist_pct
         self._was_on_pit_road = on_pit_road
         self._was_in_pit_stall = in_pit_stall
 
@@ -606,6 +634,7 @@ class IRacingClient(TelemetryClient):
             last_lap_time=last_lap_time,
             on_pit_road=on_pit_road,
             in_pit_stall=in_pit_stall,
+            lap_dist_pct=lap_dist_pct,
         )
 
         avg_fuel_per_lap: float | None = None
@@ -772,6 +801,11 @@ class IRacingClient(TelemetryClient):
                 fast_repairs_remaining=int(self._get("FastRepairAvailable", 0)),
                 pit_sv_flags=int(self._get("PitSvFlags", 0)),
                 pit_sv_fuel_l=float(self._get("PitSvFuel", 0.0)),
+                pit_sv_tire_compound=(
+                    int(self._get("PitSvTireCompound", -1))
+                    if int(self._get("PitSvTireCompound", -1)) >= 0
+                    else None
+                ),
             ),
             inputs=DriverInputState(
                 throttle=max(0.0, min(1.0, float(self._get("Throttle", 0.0)))),

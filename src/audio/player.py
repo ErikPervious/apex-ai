@@ -45,6 +45,7 @@ class _QueuedAudio:
     pcm_bytes: bytes | None = field(default=None, compare=False)
     text: str | None = field(default=None, compare=False)
     sample_rate: int = field(default=24000, compare=False)
+    on_audio_ready: Callable[[int], None] | None = field(default=None, compare=False)
 
 
 class AudioPlayer:
@@ -276,6 +277,7 @@ class AudioPlayer:
         priority: AlertPriority = AlertPriority.NORMAL,
         cooldown_sec: float = 0.0,
         category: str = "ai",
+        on_audio_ready: Callable[[int], None] | None = None,
     ) -> bool:
         item_key = key or f"tts:{hash(text)}"
         bypass = category == "ai" or cooldown_sec <= 0.0
@@ -291,6 +293,7 @@ class AudioPlayer:
                 kind="tts_stream",
                 text=text,
                 sample_rate=self.tts_client.sample_rate if self.tts_client else self.sample_rate,
+                on_audio_ready=on_audio_ready,
             )
         )
         return True
@@ -323,6 +326,11 @@ class AudioPlayer:
             self.on_play_callback(item.key, item.text or item.key)
 
         if self.dry_run:
+            if item.on_audio_ready is not None:
+                try:
+                    item.on_audio_ready(0)
+                except Exception:
+                    pass
             time.sleep(0.05)
             return
 
@@ -330,14 +338,30 @@ class AudioPlayer:
             raise RuntimeError("Nenhum backend de audio disponivel.")
 
         if item.kind == "wav" and item.wav_path is not None:
+            if item.on_audio_ready is not None:
+                try:
+                    item.on_audio_ready(0)
+                except Exception:
+                    pass
             self._play_wav_file(item.wav_path)
         elif item.kind == "pcm" and item.pcm_bytes is not None:
+            if item.on_audio_ready is not None:
+                try:
+                    item.on_audio_ready(0)
+                except Exception:
+                    pass
             self._play_pcm_bytes(item.pcm_bytes, item.sample_rate)
         elif item.kind == "tts_stream" and item.text is not None:
             if self.tts_client is None or not self.tts_client.is_configured:
                 raise RuntimeError("TTSClient nao configurado.")
-            # Sintetiza o PCM inteiro antes do play bloqueante para evitar corte prematuro no DirectSound.
+            t_tts0 = time.monotonic()
             pcm_bytes = self.tts_client.synthesize_pcm(item.text)
+            tts_ms = int(round((time.monotonic() - t_tts0) * 1000))
+            if item.on_audio_ready is not None:
+                try:
+                    item.on_audio_ready(tts_ms)
+                except Exception:
+                    pass
             self._play_pcm_bytes(pcm_bytes, item.sample_rate)
 
     @staticmethod

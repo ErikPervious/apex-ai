@@ -3,10 +3,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import argparse
 import asyncio
+from collections import OrderedDict
 from collections.abc import Iterator
 import io
 import os
 from pathlib import Path
+import threading
 import time
 from typing import Any
 import wave
@@ -14,6 +16,11 @@ import wave
 from dotenv import load_dotenv
 
 from src.audio.alerts import FIXED_ALERTS
+
+try:
+    import aiohttp
+except ImportError:  # pragma: no cover
+    aiohttp = None
 
 try:
     from google import genai
@@ -101,7 +108,7 @@ class BaseTTSClient(ABC):
 
 
 class EdgeTTSClient(BaseTTSClient):
-    """Cliente de voz neural gratuita (Microsoft Edge TTS) — sem API key."""
+    """Cliente de voz neural gratuita (Microsoft Edge TTS) com loop persistente, keep-alive e cache LRU."""
 
     def __init__(
         self,
@@ -109,22 +116,53 @@ class EdgeTTSClient(BaseTTSClient):
         rate: str = "+18%",
         pitch: str = "+0Hz",
         sample_rate: int = 24000,
+        cache_max_entries: int = 64,
     ) -> None:
         super().__init__(voice_name=voice_name, sample_rate=sample_rate)
         self.rate = rate
         self.pitch = pitch
+        self._cache_max_entries = max(0, int(cache_max_entries))
+        self._cache_lock = threading.Lock()
+        self._pcm_cache: OrderedDict[tuple[str, str, str, str], bytes] = OrderedDict()
+        self._loop_lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: threading.Thread | None = None
+        self._connector: object | None = None
 
     @property
     def is_configured(self) -> bool:
         return edge_tts is not None and av is not None
 
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._loop_lock:
+            if self._loop is not None and self._loop.is_running():
+                return self._loop
+            loop = asyncio.new_event_loop()
+            ready = threading.Event()
+
+            def _runner() -> None:
+                asyncio.set_event_loop(loop)
+                ready.set()
+                loop.run_forever()
+
+            t = threading.Thread(target=_runner, name="EdgeTTSLoop", daemon=True)
+            t.start()
+            ready.wait(timeout=2.0)
+            self._loop = loop
+            self._loop_thread = t
+            self._connector = None
+            return loop
+
     async def _fetch_mp3(self, text: str) -> bytes:
         assert edge_tts is not None
+        if aiohttp is not None and (self._connector is None or getattr(self._connector, "closed", True)):
+            self._connector = aiohttp.TCPConnector(limit=4, keepalive_timeout=60, ttl_dns_cache=300)
         comm = edge_tts.Communicate(
             text.strip(),
             voice=self.voice_name,
             rate=self.rate,
             pitch=self.pitch,
+            connector=self._connector if aiohttp is not None else None,
         )
         chunks: list[bytes] = []
         async for chunk in comm.stream():
@@ -147,8 +185,27 @@ class EdgeTTSClient(BaseTTSClient):
     def synthesize_pcm(self, text: str) -> bytes:
         if not self.is_configured:
             raise RuntimeError("Pacotes 'edge-tts' e 'av' necessarios. Rode: pip install edge-tts av")
-        mp3_bytes = asyncio.run(self._fetch_mp3(text))
-        return self._decode_mp3_to_pcm(mp3_bytes)
+        norm_text = text.strip()
+        cache_key = (self.voice_name, self.rate, self.pitch, norm_text)
+        if self._cache_max_entries > 0:
+            with self._cache_lock:
+                cached = self._pcm_cache.get(cache_key)
+                if cached is not None:
+                    self._pcm_cache.move_to_end(cache_key)
+                    return cached
+
+        loop = self._ensure_loop()
+        fut = asyncio.run_coroutine_threadsafe(self._fetch_mp3(norm_text), loop)
+        mp3_bytes = fut.result(timeout=20.0)
+        pcm = self._decode_mp3_to_pcm(mp3_bytes)
+
+        if self._cache_max_entries > 0 and pcm:
+            with self._cache_lock:
+                self._pcm_cache[cache_key] = pcm
+                self._pcm_cache.move_to_end(cache_key)
+                while len(self._pcm_cache) > self._cache_max_entries:
+                    self._pcm_cache.popitem(last=False)
+        return pcm
 
     def stream_pcm(self, text: str) -> Iterator[bytes]:
         pcm = self.synthesize_pcm(text)

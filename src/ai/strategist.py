@@ -197,6 +197,7 @@ class RaceStrategist:
         question: str,
         state: RaceState,
         speak: bool = True,
+        on_audio_ready: Callable[[int], None] | None = None,
     ) -> StrategyResponse:
         """Processa comando direto localmente (< 2 ms) ou consulta Gemini Flash com validacao estrita."""
         t0 = time.monotonic()
@@ -210,7 +211,7 @@ class RaceStrategist:
         if routed.handled:
             latency_ms = int((time.monotonic() - t0) * 1000)
             self._record_turn(state, question, routed.reply, routed.executed_descriptions)
-            self._speak_if_needed(routed.reply, speak)
+            self._speak_if_needed(routed.reply, speak, on_audio_ready=on_audio_ready)
             return StrategyResponse(
                 text=routed.reply,
                 source="local_command",
@@ -247,7 +248,7 @@ class RaceStrategist:
 
         self._record_turn(state, question, text, executed_actions)
         latency_ms = int((time.monotonic() - t0) * 1000)
-        self._speak_if_needed(text, speak)
+        self._speak_if_needed(text, speak, on_audio_ready=on_audio_ready)
 
         return StrategyResponse(
             text=text,
@@ -257,7 +258,12 @@ class RaceStrategist:
             executed_actions=executed_actions,
         )
 
-    def _speak_if_needed(self, text: str, speak: bool) -> None:
+    def _speak_if_needed(
+        self,
+        text: str,
+        speak: bool,
+        on_audio_ready: Callable[[int], None] | None = None,
+    ) -> None:
         if speak and self._audio is not None and text:
             self._audio.enqueue_tts(
                 text=text,
@@ -265,7 +271,18 @@ class RaceStrategist:
                 priority=AlertPriority.NORMAL,
                 cooldown_sec=0.0,
                 category="ai",
+                on_audio_ready=on_audio_ready,
             )
+
+    def _build_thinking_config(self) -> Any | None:
+        if types is None or not hasattr(types, "ThinkingConfig"):
+            return None
+        m = self.model.lower()
+        if "gemini-3" in m:
+            return types.ThinkingConfig(thinking_level="minimal")
+        if "gemini-2.5" in m:
+            return types.ThinkingConfig(thinking_budget=0)
+        return None
 
     def _build_gemini_prompt(self, question: str, context_json: str) -> str:
         history_block = self._format_history_block()
@@ -279,16 +296,31 @@ class RaceStrategist:
         assert types is not None
         client = self._get_client()
         prompt = self._build_gemini_prompt(question, context_json)
-        response = client.models.generate_content(
-            model=self.model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=ENGINEER_SYSTEM_PROMPT,
-                temperature=self.temperature,
-                max_output_tokens=220,
-                response_mime_type="application/json",
-            ),
-        )
+        t_cfg = self._build_thinking_config()
+        cfg_kwargs: dict[str, Any] = {
+            "system_instruction": ENGINEER_SYSTEM_PROMPT,
+            "temperature": self.temperature,
+            "max_output_tokens": 220,
+            "response_mime_type": "application/json",
+        }
+        if t_cfg is not None:
+            cfg_kwargs["thinking_config"] = t_cfg
+        try:
+            response = client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+                config=types.GenerateContentConfig(**cfg_kwargs),
+            )
+        except Exception as exc:
+            if t_cfg is not None and "INVALID_ARGUMENT" in str(exc):
+                cfg_kwargs.pop("thinking_config", None)
+                response = client.models.generate_content(
+                    model=self.model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(**cfg_kwargs),
+                )
+            else:
+                raise
         raw_text = (getattr(response, "text", None) or "").strip()
         if not raw_text:
             raise RuntimeError("Gemini Flash retornou resposta vazia.")

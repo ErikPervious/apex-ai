@@ -211,9 +211,10 @@ class RaceEngineerApp:
     def _on_voice_command(self, command: str) -> None:
         if not self.latest_state.connected:
             return
+        metrics = self.voice.consume_last_turn_metrics() if self.voice is not None else None
         print(f"\n[VOZ PILOTO] {command}", flush=True)
         self._add_feed("pilot", "PILOTO (VOZ)", command)
-        self.handle_command(command)
+        self.handle_command(command, turn_metrics=metrics)
 
     def _on_ptt_press(self) -> None:
         if not self.latest_state.connected:
@@ -458,7 +459,7 @@ class RaceEngineerApp:
             if sleep_for > 0:
                 time.sleep(sleep_for)
 
-    def handle_command(self, line: str) -> bool:
+    def handle_command(self, line: str, turn_metrics: dict[str, Any] | None = None) -> bool:
         """Processa comandos /pit, /chat, /status ou perguntas/comandos livres ao Engenheiro."""
         cmd = line.strip()
         if not cmd:
@@ -511,21 +512,65 @@ class RaceEngineerApp:
             print("Uso: /chat <1-15>")
             return True
 
-        resp = self.strategist.ask(cmd, state, speak=True)
+        metrics = dict(turn_metrics) if turn_metrics else {}
+        input_mode = str(metrics.get("input_mode") or "text")
+        speech_end_ts = float(metrics.get("speech_end_ts") or time.monotonic())
+        vad_wait_ms = int(metrics.get("vad_wait_ms") or 0)
+        stt_ms = int(metrics["stt_ms"]) if metrics.get("stt_ms") is not None else None
+
+        audio_running = self.audio._worker is not None and self.audio._worker.is_alive()
+        audit_written = threading.Event()
+        resp_holder: list[Any] = []
+
+        def _write_audit(tts_ms: int | None) -> None:
+            if audit_written.is_set() or not resp_holder:
+                return
+            audit_written.set()
+            r = resp_holder[0]
+            e2e_ms = int(round((time.monotonic() - speech_end_ts) * 1000))
+            self._append_radio_audit(
+                {
+                    "kind": "qa_audit",
+                    "question": cmd,
+                    "reply": r.text,
+                    "source": r.source,
+                    "input_mode": input_mode,
+                    "latency_ms": r.latency_ms,
+                    "vad_wait_ms": vad_wait_ms,
+                    "stt_ms": stt_ms,
+                    "ai_ms": r.latency_ms,
+                    "tts_ms": tts_ms,
+                    "total_e2e_ms": e2e_ms,
+                    "executed_actions": r.executed_actions,
+                    "lap": state.timing.current_lap,
+                    "pos": state.player_position,
+                    "fuel_l": round(state.fuel.level_l, 2),
+                }
+            )
+            if tts_ms is not None:
+                stt_s = f" | STT {stt_ms} ms" if stt_ms is not None else ""
+                print(
+                    f"[LATENCIA | {input_mode} | VAD {vad_wait_ms} ms{stt_s} | IA {r.latency_ms} ms | TTS {tts_ms} ms | E2E {e2e_ms} ms]",
+                    flush=True,
+                )
+
+        ready_ready = threading.Event()
+        deferred_tts_ms: list[int] = []
+
+        def _on_audio_ready(tts_ms: int) -> None:
+            if resp_holder:
+                _write_audit(tts_ms)
+            else:
+                deferred_tts_ms.append(tts_ms)
+                ready_ready.set()
+
+        resp = self.strategist.ask(cmd, state, speak=True, on_audio_ready=_on_audio_ready if audio_running else None)
+        resp_holder.append(resp)
         print(f"[ENGENHEIRO | {resp.source} | {resp.latency_ms} ms | {resp.context_bytes} B]: {resp.text}")
-        self._append_radio_audit(
-            {
-                "kind": "qa_audit",
-                "question": cmd,
-                "reply": resp.text,
-                "source": resp.source,
-                "latency_ms": resp.latency_ms,
-                "executed_actions": resp.executed_actions,
-                "lap": state.timing.current_lap,
-                "pos": state.player_position,
-                "fuel_l": round(state.fuel.level_l, 2),
-            }
-        )
+        if not audio_running:
+            _write_audit(None)
+        elif ready_ready.is_set() and deferred_tts_ms:
+            _write_audit(deferred_tts_ms[0])
         if resp.executed_actions:
             summary = ", ".join(resp.executed_actions)
             self._add_feed("pit", f"PIT ({resp.source.upper()})", summary)

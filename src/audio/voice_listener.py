@@ -62,12 +62,14 @@ class WakeWordVoiceListener:
         self._stop_event = threading.Event()
         self._capture_thread: threading.Thread | None = None
         self._stt_thread: threading.Thread | None = None
-        self._audio_queue: queue.Queue[tuple[bytes, bool] | None] = queue.Queue(maxsize=6)
+        self._audio_queue: queue.Queue[tuple[bytes, bool, float, int] | None] = queue.Queue(maxsize=6)
         self._armed_until: float = 0.0
         self._last_rms: float = 0.0
         self._status: str = "disabled"
         self._last_heard: str = ""
         self._recognizer = sr.Recognizer() if sr is not None else None
+        self._metrics_lock = threading.Lock()
+        self._last_turn_metrics: dict[str, object] | None = None
 
         self._ptt_lock = threading.Lock()
         self._ptt_active = False
@@ -115,6 +117,12 @@ class WakeWordVoiceListener:
     def last_heard(self) -> str:
         return self._last_heard
 
+    def consume_last_turn_metrics(self) -> dict[str, object] | None:
+        with self._metrics_lock:
+            m = self._last_turn_metrics
+            self._last_turn_metrics = None
+            return dict(m) if m is not None else None
+
     def _set_status(self, state: str, detail: str = "") -> None:
         self._status = state
         if self.on_status is not None:
@@ -147,7 +155,7 @@ class WakeWordVoiceListener:
 
         if utterance and len(utterance) >= self.sample_rate * 2 * 0.20:
             try:
-                self._audio_queue.put_nowait((utterance, True))
+                self._audio_queue.put_nowait((utterance, True, time.monotonic(), 0))
             except queue.Full:
                 pass
         else:
@@ -215,7 +223,7 @@ class WakeWordVoiceListener:
         is_recording = False
         silence_blocks = 0
         max_blocks = int(6.5 / block_sec)
-        silence_limit = int(0.80 / block_sec)
+        silence_limit = max(1, int(round(0.55 / block_sec)))
         max_ptt_blocks = int(12.0 / block_sec)
 
         stream = None
@@ -281,12 +289,16 @@ class WakeWordVoiceListener:
 
                     if silence_blocks >= silence_limit or len(recording_chunks) >= max_blocks:
                         utterance = b"".join(recording_chunks)
+                        vad_wait_sec = silence_blocks * block_sec
+                        speech_end_ts = time.monotonic() - vad_wait_sec
                         is_recording = False
                         recording_chunks = []
                         pre_buffer.clear()
                         if len(utterance) >= self.sample_rate * 2 * 0.35:
                             try:
-                                self._audio_queue.put_nowait((utterance, False))
+                                self._audio_queue.put_nowait(
+                                    (utterance, False, speech_end_ts, int(round(vad_wait_sec * 1000)))
+                                )
                             except queue.Full:
                                 pass
                         else:
@@ -330,17 +342,27 @@ class WakeWordVoiceListener:
             item = self._audio_queue.get()
             if item is None:
                 break
-            utterance, is_ptt = item
+            utterance, is_ptt, speech_end_ts, vad_wait_ms = item
 
             try:
                 self._set_status("transcribing", "Reconhecendo fala...")
                 audio_data = sr.AudioData(utterance, self.sample_rate, 2)
+                t_stt0 = time.monotonic()
                 transcript = self._recognizer.recognize_google(audio_data, language=self.language)
+                stt_ms = int(round((time.monotonic() - t_stt0) * 1000))
                 transcript = transcript.strip()
                 self._last_heard = transcript
                 if not transcript:
                     self._restore_idle_status()
                     continue
+
+                with self._metrics_lock:
+                    self._last_turn_metrics = {
+                        "input_mode": "ptt" if is_ptt else "wake_word",
+                        "speech_end_ts": speech_end_ts,
+                        "vad_wait_ms": vad_wait_ms,
+                        "stt_ms": stt_ms,
+                    }
 
                 if is_ptt:
                     # No PTT o piloto nao precisa dizer wake word; se disser por habito, limpamos o prefixo

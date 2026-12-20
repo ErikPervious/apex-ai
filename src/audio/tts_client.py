@@ -155,14 +155,19 @@ class EdgeTTSClient(BaseTTSClient):
 
     async def _fetch_mp3(self, text: str) -> bytes:
         assert edge_tts is not None
+        # force_close=True evita reuso de sockets WebSocket/TCP ja encerrados pela Microsoft
+        # (que causavam picos de 3s-7s por timeout/retry), mantendo cache DNS de 5 minutos.
         if aiohttp is not None and (self._connector is None or getattr(self._connector, "closed", True)):
-            self._connector = aiohttp.TCPConnector(limit=4, keepalive_timeout=60, ttl_dns_cache=300)
+            self._connector = aiohttp.TCPConnector(limit=4, force_close=True, ttl_dns_cache=300)
         comm = edge_tts.Communicate(
             text.strip(),
             voice=self.voice_name,
             rate=self.rate,
             pitch=self.pitch,
             connector=self._connector if aiohttp is not None else None,
+            connect_timeout=4,
+            receive_timeout=8,
+            retry_delay=0.3,
         )
         chunks: list[bytes] = []
         async for chunk in comm.stream():

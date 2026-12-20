@@ -241,6 +241,9 @@ class CommandRouter:
                 "entrar no box nesta volta",
                 "vou entrar no box",
                 "vou pro box",
+                "quero entrar no box",
+                "quero ir pro box",
+                "entrar nos boxes",
                 "entrando no box",
                 "entrando nos boxes",
                 "box agora",
@@ -275,7 +278,10 @@ class CommandRouter:
 
     @staticmethod
     def _parse_overlay_actions(norm: str) -> list[CommandAction]:
-        has_overlay_word = "overlay" in norm or "overlays" in norm
+        # Tolerancia a erros comuns do Google STT pt-BR para "overlay(s)" ("overland", "uber(s)")
+        has_overlay_word = bool(
+            re.search(r"\b(overlay|overlays|overland|overlands|uber|ubers)\b", norm)
+        )
         if any(w in norm for w in ("destrava", "destravar", "libera", "liberar")) and has_overlay_word:
             return [CommandAction("set_overlays_locked", {"locked": False})]
         if any(w in norm for w in ("trava", "travar", "fixa", "fixar", "bloqueia", "bloquear")) and has_overlay_word:
@@ -299,9 +305,11 @@ class CommandRouter:
         enabled = not want_hide
 
         targets: list[str] = []
-        if any(w in norm for w in ("grid", "standing", "standings", "classificacao", "tabela")):
+        if any(w in norm for w in ("grid", "standing", "standings", "classificacao", "tabela")) or (
+            has_overlay_word and bool(re.search(r"\bgr\b", norm))
+        ):
             targets.append("standings")
-        if any(w in norm for w in ("relative", "relativo")):
+        if any(w in norm for w in ("relative", "relativo", "relativos")):
             targets.append("relative")
         if any(w in norm for w in ("spotter", "rejoin")):
             targets.append("spotter_rejoin")
@@ -316,7 +324,15 @@ class CommandRouter:
                 return [CommandAction("set_overlay", {"target": t, "enabled": enabled}) for t in targets]
             return []
 
-        if has_overlay_word:
+        # NUNCA ativa/desativa "all" quando o piloto especificou um alvo desconhecido ("overlay de xyz").
+        # So retorna "all" quando o pedido e explicitamente coletivo/plural ("todos", "tudo", "os overlays").
+        has_unknown_specific_target = bool(
+            re.search(r"\b(?:overlay|overlays|overland|overlands|uber|ubers)\s+(?:de|do|da)\s+\w+", norm)
+        )
+        wants_all_explicit = bool(
+            re.search(r"\b(todos|todas|tudo|overlays|overlands|ubers)\b", norm)
+        )
+        if has_overlay_word and wants_all_explicit and not has_unknown_specific_target:
             return [CommandAction("set_overlay", {"target": "all", "enabled": enabled})]
         return []
 

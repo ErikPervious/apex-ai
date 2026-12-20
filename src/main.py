@@ -142,6 +142,7 @@ class RaceEngineerApp:
             language=str(voice_cfg.get("language", "pt-BR")),
             mode=voice_mode,
             should_listen=lambda: self.latest_state.connected,
+            should_pause_wake=lambda: self.audio.is_speaking,
         )
         self.ptt = PushToTalkMonitor(
             binding=str(ptt_binding) if ptt_binding else None,

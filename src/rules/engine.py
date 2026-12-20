@@ -79,6 +79,7 @@ class RulesEngine:
         self._last_precip_pct: float = 0.0
         self._last_rival_ahead_in_pit: bool = False
         self._last_rival_behind_in_pit: bool = False
+        self._cars_in_pit: set[int] = set()
         self._fuel_low_fired: bool = False
         self._fuel_critical_fired: bool = False
         self._last_flags: set[str] = set()
@@ -102,6 +103,7 @@ class RulesEngine:
         self._last_precip_pct = 0.0
         self._last_rival_ahead_in_pit = False
         self._last_rival_behind_in_pit = False
+        self._cars_in_pit.clear()
         self._fuel_low_fired = False
         self._fuel_critical_fired = False
         self._last_flags.clear()
@@ -139,10 +141,17 @@ class RulesEngine:
             self._last_precip_pct = state.weather.precipitation_pct
             self._last_rival_ahead_in_pit = bool(state.rival_ahead and state.rival_ahead.on_pit_road)
             self._last_rival_behind_in_pit = bool(state.rival_behind and state.rival_behind.on_pit_road)
+            self._cars_in_pit = {r.car_idx for r in state.rivals if r.on_pit_road}
+            if state.rival_ahead and state.rival_ahead.on_pit_road:
+                self._cars_in_pit.add(state.rival_ahead.car_idx)
+            if state.rival_behind and state.rival_behind.on_pit_road:
+                self._cars_in_pit.add(state.rival_behind.car_idx)
             self._last_flags = set(state.active_flags)
             return events
 
-        on_track = state.incidents.track_surface == TrackSurface.ON_TRACK and not state.pit.on_pit_road
+        on_track = state.is_on_track and state.incidents.track_surface == TrackSurface.ON_TRACK and not state.pit.on_pit_road
+        is_driving = state.is_on_track and not state.pit.on_pit_road and state.speed_kph >= 25.0
+        is_race_session = state.session_type.strip().lower() == "race"
 
         laps_rem = state.fuel.laps_remaining
         if on_track and laps_rem is not None:
@@ -166,7 +175,7 @@ class RulesEngine:
             self._last_best_lap = best
 
         inc = state.incidents.my_incident_count
-        if inc >= self._last_incidents + self.config.incident_warning_delta:
+        if state.is_on_track and inc >= self._last_incidents + self.config.incident_warning_delta:
             limit = state.incidents.incident_limit
             if limit is not None and (limit - inc) <= self.config.incident_near_limit_margin:
                 self._emit(events, "incident_near_limit", f"Incidentes: {inc}/{limit}x")
@@ -197,25 +206,46 @@ class RulesEngine:
         self._last_wetness = wetness
         self._last_precip_pct = precip
 
+        cur_cars_in_pit = {r.car_idx for r in state.rivals if r.on_pit_road}
+        if state.rival_ahead and state.rival_ahead.on_pit_road:
+            cur_cars_in_pit.add(state.rival_ahead.car_idx)
+        if state.rival_behind and state.rival_behind.on_pit_road:
+            cur_cars_in_pit.add(state.rival_behind.car_idx)
+        newly_in_pit = cur_cars_in_pit - self._cars_in_pit
+
         ahead_in_pit = bool(state.rival_ahead and state.rival_ahead.on_pit_road)
-        if ahead_in_pit and not self._last_rival_ahead_in_pit:
+        if (
+            is_driving
+            and is_race_session
+            and state.rival_ahead is not None
+            and ahead_in_pit
+            and state.rival_ahead.car_idx in newly_in_pit
+        ):
             self._emit(events, "rival_ahead_pit", f"Rival P{state.rival_ahead.position} entrou nos boxes")
         self._last_rival_ahead_in_pit = ahead_in_pit
 
         behind_in_pit = bool(state.rival_behind and state.rival_behind.on_pit_road)
-        if behind_in_pit and not self._last_rival_behind_in_pit:
+        if (
+            is_driving
+            and is_race_session
+            and state.rival_behind is not None
+            and behind_in_pit
+            and state.rival_behind.car_idx in newly_in_pit
+        ):
             self._emit(events, "rival_behind_pit", f"Rival P{state.rival_behind.position} entrou nos boxes")
         self._last_rival_behind_in_pit = behind_in_pit
+        self._cars_in_pit = cur_cars_in_pit
 
         cur_flags = set(state.active_flags)
         new_flags = cur_flags - self._last_flags
-        if new_flags & {"yellow", "yellow_waving", "caution", "caution_waving"}:
-            self._emit(events, "yellow_flag", "Bandeira amarela na pista")
-        if "blue" in new_flags:
-            self._emit(events, "blue_flag", "Bandeira azul ativa")
-        if "white" in new_flags:
-            self._emit(events, "white_flag", "Bandeira branca (ultima volta)")
-        if "black" in new_flags:
+        if is_driving:
+            if new_flags & {"yellow", "yellow_waving", "caution", "caution_waving"}:
+                self._emit(events, "yellow_flag", "Bandeira amarela na pista")
+            if "blue" in new_flags:
+                self._emit(events, "blue_flag", "Bandeira azul ativa")
+            if "white" in new_flags:
+                self._emit(events, "white_flag", "Bandeira branca (ultima volta)")
+        if state.is_on_track and "black" in new_flags:
             self._emit(events, "black_flag", "Bandeira preta recebida")
         self._last_flags = cur_flags
 
@@ -230,7 +260,7 @@ class RulesEngine:
         # Silencia Rejoin por voz apos bandeira quadriculada e exige off-track sustentado (>=0.7s) ou baixa velocidade (<65 km/h)
         is_post_finish = "checkered" in cur_flags
         now_mono = time.monotonic()
-        if state.rejoin_active and not is_post_finish:
+        if state.is_on_track and state.rejoin_active and not is_post_finish:
             if self._rejoin_active_since is None:
                 self._rejoin_active_since = now_mono
             sustained = (

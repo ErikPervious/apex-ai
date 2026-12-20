@@ -27,6 +27,12 @@ logger = logging.getLogger(__name__)
 
 VALID_VOICE_MODES = ("wake_word", "ptt", "both")
 
+# Variacoes foneticas comuns devolvidas pelo Google STT pt-BR sob ruido de motor/volante
+_WAKE_ALIASES: dict[str, tuple[str, ...]] = {
+    "apex": ("apex", "apice", "apecs", "apeks", "apx", "epex", "atx", "a pecs", "alex", "apexi", "apec"),
+    "engenheiro": ("engenheiro", "engenheira", "ingenheiro", "engenheiros"),
+}
+
 
 def _norm(text: str) -> str:
     nfkd = unicodedata.normalize("NFKD", text.lower())
@@ -48,6 +54,7 @@ class WakeWordVoiceListener:
         sample_rate: int = 16000,
         mode: str = "wake_word",
         should_listen: Callable[[], bool] | None = None,
+        should_pause_wake: Callable[[], bool] | None = None,
     ) -> None:
         self.wake_words = [w.strip() for w in (wake_words or ["apex", "engenheiro"]) if w.strip()] or ["apex", "engenheiro"]
         self.on_command = on_command
@@ -58,6 +65,7 @@ class WakeWordVoiceListener:
         self.sample_rate = sample_rate
         self.mode = mode if mode in VALID_VOICE_MODES else "wake_word"
         self.should_listen = should_listen
+        self.should_pause_wake = should_pause_wake
 
         self._stop_event = threading.Event()
         self._capture_thread: threading.Thread | None = None
@@ -218,13 +226,14 @@ class WakeWordVoiceListener:
         assert sd is not None
         block_sec = 0.08
         blocksize = int(self.sample_rate * block_sec)
-        pre_buffer: deque[bytes] = deque(maxlen=4)
+        pre_buffer: deque[bytes] = deque(maxlen=6)
         recording_chunks: list[bytes] = []
         is_recording = False
         silence_blocks = 0
         max_blocks = int(6.5 / block_sec)
-        silence_limit = max(1, int(round(0.55 / block_sec)))
+        silence_limit = max(1, int(round(0.70 / block_sec)))
         max_ptt_blocks = int(12.0 / block_sec)
+        noise_floor = self.energy_threshold * 0.45
 
         stream = None
         try:
@@ -273,16 +282,27 @@ class WakeWordVoiceListener:
                     pre_buffer.append(raw)
                     continue
 
+                # Pausa gravacao de wake word enquanto o proprio engenheiro esta falando (evita gravar eco do radio)
+                if self.should_pause_wake is not None and self.should_pause_wake():
+                    if not is_recording:
+                        pre_buffer.clear()
+                    continue
+
+                # Limiar adaptativo suave: evita travar gravando ruido constante de motor/volante sem perder voz baixa
                 if not is_recording:
+                    if rms < self.energy_threshold * 2.0:
+                        noise_floor = noise_floor * 0.96 + rms * 0.04
+                    eff_thresh = max(self.energy_threshold, min(self.energy_threshold * 2.2, noise_floor * 2.1))
                     pre_buffer.append(raw)
-                    if rms >= self.energy_threshold:
+                    if rms >= eff_thresh:
                         is_recording = True
                         silence_blocks = 0
                         recording_chunks = list(pre_buffer)
                         self._set_status("hearing", "Captando voz...")
                 else:
+                    eff_thresh = max(self.energy_threshold, min(self.energy_threshold * 2.2, noise_floor * 2.1))
                     recording_chunks.append(raw)
-                    if rms < self.energy_threshold * 0.75:
+                    if rms < eff_thresh * 0.72:
                         silence_blocks += 1
                     else:
                         silence_blocks = 0
@@ -326,11 +346,18 @@ class WakeWordVoiceListener:
 
     def _extract_after_wake_word(self, transcript: str) -> tuple[bool, str]:
         norm_text = _norm(transcript)
+        candidates: list[str] = []
         for wake in self.wake_words:
             nw = _norm(wake)
             if not nw:
                 continue
-            match = re.search(rf"\b{re.escape(nw)}\b", norm_text)
+            candidates.append(nw)
+            for alias in _WAKE_ALIASES.get(nw, ()):
+                if alias not in candidates:
+                    candidates.append(alias)
+
+        for cand in candidates:
+            match = re.search(rf"\b{re.escape(cand)}\b", norm_text)
             if match:
                 after = norm_text[match.end() :].strip(" ,.:;!?-")
                 return True, after
@@ -379,12 +406,14 @@ class WakeWordVoiceListener:
                         self._armed_until = 0.0
                         self._dispatch_command(command_after)
                     else:
-                        self._armed_until = now + 7.5
+                        self._armed_until = max(now, speech_end_ts) + 8.5
                         self._set_status("armed", "Sim, piloto? Pode falar o comando...")
                         continue
-                elif now < self._armed_until:
+                elif now < self._armed_until or speech_end_ts < self._armed_until:
                     self._armed_until = 0.0
                     self._dispatch_command(transcript)
+                else:
+                    logger.debug("STT ignorado (sem wake word): '%s'", transcript)
             except sr.UnknownValueError:
                 pass
             except Exception as exc:

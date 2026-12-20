@@ -318,6 +318,7 @@ class RaceState:
                 "type": self.session_type,
                 "environment": self.session_environment,
                 "official": self.is_official,
+                "is_on_track": self.is_on_track,
                 "track": self.track_name,
                 "car": self.car_name,
                 "pos": self.player_position,

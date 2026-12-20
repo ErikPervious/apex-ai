@@ -83,14 +83,14 @@ FIXED_ALERTS: dict[str, FixedAlert] = {
         alert_id="rival_ahead_pit",
         text="Carro da frente entrou nos boxes. Ar limpo, acelera!",
         priority=AlertPriority.NORMAL,
-        cooldown_sec=25.0,
+        cooldown_sec=45.0,
         category="rivals",
     ),
     "rival_behind_pit": FixedAlert(
         alert_id="rival_behind_pit",
         text="Carro de trás entrou nos boxes.",
         priority=AlertPriority.LOW,
-        cooldown_sec=25.0,
+        cooldown_sec=45.0,
         category="rivals",
     ),
     "pit_confirmed": FixedAlert(

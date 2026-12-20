@@ -351,6 +351,7 @@ class IRacingClient(TelemetryClient):
         int | None,
         str,
         str,
+        int,
     ]:
         positions = self._get("CarIdxPosition") or []
         class_positions = self._get("CarIdxClassPosition") or []
@@ -571,6 +572,7 @@ class IRacingClient(TelemetryClient):
             p_ir_d,
             p_lic,
             p_cc,
+            len(all_entries),
         )
 
     def read_state(self) -> RaceState:
@@ -658,6 +660,7 @@ class IRacingClient(TelemetryClient):
             p_ir_d,
             p_lic,
             p_cc,
+            registered_cars,
         ) = self._build_field(player_idx, player_pos, current_lap, lap_dist_pct, ref_lap_time)
 
         raw_time_remain = float(self._get("SessionTimeRemain", -1.0))
@@ -673,7 +676,7 @@ class IRacingClient(TelemetryClient):
         track_surface = TrackSurface.from_raw(self._get("PlayerTrackSurface"))
 
         # Rejoin Helper (ativo quando fora da pista ou parado/muito lento na pista)
-        other_cars_for_rejoin = [(r.lap_dist_pct, r.on_pit_road, 1.0) for r in rivals]
+        other_cars_for_rejoin = [(r.lap_dist_pct, r.on_pit_road, 1.0) for r in relative if not r.is_player]
         rejoin_active, rejoin_gap, rejoin_cnt, rejoin_status = compute_rejoin_status(
             player_lap_dist_pct=lap_dist_pct,
             player_speed_kph=speed_kph,
@@ -741,7 +744,7 @@ class IRacingClient(TelemetryClient):
             car_name=self._car_name,
             player_car_idx=player_idx,
             player_position=player_pos,
-            total_cars=len(rivals) + (1 if player_pos > 0 else 0),
+            total_cars=max(registered_cars, len(rivals) + (1 if player_pos > 0 else 0)),
             session_time_remain_sec=time_remain,
             session_laps_remain=laps_remain,
             session_flags=raw_flags,

@@ -298,16 +298,24 @@ class LapCornerAnalyzer:
                 self._lap_wall_start = now_mono
                 self._last_lap_time_sample = cur_lt
             else:
-                # Detecta Active Reset / teleporte no meio da volta (salto brusco de distancia ou relogio voltando)
+                # Detecta Active Reset / teleporte no meio da volta (salto brusco de distancia ou relogio voltando).
+                # Nao trata reinicio de LapCurrentLapTime perto da linha de chegada como reset, pois o iRacing
+                # frequentemente zera o cronometro 1-2 ticks antes de incrementar o contador de volta (Lap).
                 dist_delta = dist - self._last_dist_pct
                 is_normal_wrap = self._last_dist_pct > 0.85 and dist < 0.15
+                near_finish_line = self._last_dist_pct > 0.85 or dist < 0.15
                 if not is_normal_wrap and (dist_delta < -0.02 or dist_delta > 0.08):
                     self._current_lap_had_reset = True
                     # Descarta amostras anteriores ao teleporte para nao contaminar curvas com tempo falso
                     self._current_samples = []
                     self._evaluated_corners_this_lap.clear()
                     self._lap_wall_start = now_mono
-                elif self._last_lap_time_sample > 2.0 and cur_lt > 0.0 and cur_lt < self._last_lap_time_sample - 0.5:
+                elif (
+                    not near_finish_line
+                    and self._last_lap_time_sample > 2.0
+                    and cur_lt > 0.0
+                    and cur_lt < self._last_lap_time_sample - 0.5
+                ):
                     self._current_lap_had_reset = True
                     self._current_samples = []
                     self._evaluated_corners_this_lap.clear()
@@ -364,11 +372,13 @@ class LapCornerAnalyzer:
         covered_deciles = len({min(9, max(0, int(s.dist_pct * 10))) for s in samples})
         full_lap = min_d < 0.08 and max_d > 0.90 and covered_deciles >= 9 and not self._current_lap_had_reset
 
-        # Tempo real da volta recem-finalizada (evita atraso de 1-2 ticks do LapLastLapTime na SDK e fallback quando Lap==0)
-        t_span = samples[-1].lap_time_sec - samples[0].lap_time_sec
+        # Tempo real da volta recem-finalizada: usa o pico de lap_time_sec das amostras da volta
+        # (evita perder o tempo quando o iRacing zera LapCurrentLapTime 1-2 ticks antes de incrementar Lap)
+        max_lt = max(s.lap_time_sec for s in samples)
+        t_span = max_lt - samples[0].lap_time_sec
         wall_span = time.monotonic() - self._lap_wall_start if self._lap_wall_start > 0 else 0.0
-        if samples[-1].lap_time_sec > 15.0 and min_d < 0.08:
-            lap_time: float | None = round(samples[-1].lap_time_sec, 3)
+        if max_lt > 15.0 and min_d < 0.08:
+            lap_time: float | None = round(max_lt, 3)
         elif t_span > 15.0:
             lap_time = round(t_span, 3)
         elif full_lap and 15.0 < wall_span < 600.0:

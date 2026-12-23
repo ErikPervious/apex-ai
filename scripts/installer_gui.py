@@ -262,29 +262,42 @@ def run_gui(default_dir: Path) -> int:
     version = _read_bundled_version()
     root = tk.Tk()
     root.title(f"Instalador — {APP_NAME} v{version}")
-    root.geometry("620x540")
     root.resizable(False, False)
     root.configure(bg="#0e1319")
 
     ico_file = _bundle_root() / "apex_ai.ico"
+    if not ico_file.is_file():
+        ico_file = _bundle_root() / "assets" / "branding" / "apex_ai.ico"
     if ico_file.is_file():
         try:
             root.iconbitmap(str(ico_file))
         except Exception:
             pass
 
-    # Banner superior
+    win_w = 640
+
+    # 1) Banner superior (proporcao elegante sem esmagar o conteudo)
     banner_file = _bundle_root() / "apex_ai_banner.png"
-    banner_photo = None
+    if not banner_file.is_file():
+        banner_file = _bundle_root() / "assets" / "branding" / "apex_ai_banner.png"
     if Image is not None and ImageTk is not None and banner_file.is_file():
-        img = Image.open(banner_file).resize((620, 215), Image.Resampling.LANCZOS)
+        img = Image.open(banner_file)
+        # Recorte suave nas bordas superior/inferior para manter aspecto limpo em 640x185
+        iw, ih = img.size
+        target_ratio = win_w / 185.0
+        cur_ratio = iw / ih
+        if cur_ratio < target_ratio:
+            new_h = int(iw / target_ratio)
+            top = max(0, (ih - new_h) // 2)
+            img = img.crop((0, top, iw, top + new_h))
+        img = img.resize((win_w, 185), Image.Resampling.LANCZOS)
         banner_photo = ImageTk.PhotoImage(img)
         lbl_ban = tk.Label(root, image=banner_photo, bg="#0e1319", bd=0)
         lbl_ban.image = banner_photo  # type: ignore[attr-defined]
-        lbl_ban.pack(fill="x")
+        lbl_ban.pack(side="top", fill="x")
     else:
-        hdr = tk.Frame(root, bg="#141d29", height=90)
-        hdr.pack(fill="x")
+        hdr = tk.Frame(root, bg="#141d29", height=84)
+        hdr.pack(side="top", fill="x")
         tk.Label(
             hdr,
             text=f"APEX AI v{version} — INSTALADOR OFICIAL",
@@ -293,8 +306,14 @@ def run_gui(default_dir: Path) -> int:
             font=("Segoe UI", 16, "bold"),
         ).pack(pady=24)
 
+    # 2) Rodape fixo na parte inferior (sempre 100% visivel em qualquer DPI do Windows!)
+    footer = tk.Frame(root, bg="#131a24", padx=24, pady=14)
+    footer.pack(side="bottom", fill="x")
+    tk.Frame(root, bg="#253244", height=1).pack(side="bottom", fill="x")
+
+    # 3) Corpo central
     body = tk.Frame(root, bg="#0e1319", padx=24, pady=14)
-    body.pack(fill="both", expand=True)
+    body.pack(side="top", fill="both", expand=True)
 
     tk.Label(
         body,
@@ -312,7 +331,7 @@ def run_gui(default_dir: Path) -> int:
         bg="#0e1319",
         font=("Segoe UI", 9),
         anchor="w",
-    ).pack(fill="x", pady=(10, 4))
+    ).pack(fill="x", pady=(8, 4))
 
     dir_var = tk.StringVar(value=str(default_dir))
     dir_row = tk.Frame(body, bg="#0e1319")
@@ -344,6 +363,7 @@ def run_gui(default_dir: Path) -> int:
         relief="flat",
         padx=12,
         pady=5,
+        cursor="hand2",
         font=("Segoe UI", 9, "bold"),
     )
     btn_browse.pack(side="right")
@@ -380,13 +400,10 @@ def run_gui(default_dir: Path) -> int:
     style.theme_use("clam")
     style.configure("Apex.Horizontal.TProgressbar", troughcolor="#161f2b", background="#2fd675", bordercolor="#243142")
     pbar = ttk.Progressbar(body, style="Apex.Horizontal.TProgressbar", maximum=100, mode="determinate")
-    pbar.pack(fill="x", pady=(14, 4))
+    pbar.pack(fill="x", pady=(12, 4))
 
     lbl_status = tk.Label(body, text="Pronto para instalar.", fg="#7dd3fc", bg="#0e1319", font=("Segoe UI", 9), anchor="w")
     lbl_status.pack(fill="x")
-
-    btn_row = tk.Frame(body, bg="#0e1319")
-    btn_row.pack(fill="x", pady=(12, 0))
 
     state = {"installing": False, "installed_exe": None}
 
@@ -437,7 +454,7 @@ def run_gui(default_dir: Path) -> int:
         threading.Thread(target=_worker, daemon=True).start()
 
     btn_cancel = tk.Button(
-        btn_row,
+        footer,
         text="Cancelar",
         command=root.destroy,
         bg="#1f2a38",
@@ -445,14 +462,15 @@ def run_gui(default_dir: Path) -> int:
         activebackground="#2a3a4d",
         activeforeground="#ffffff",
         relief="flat",
-        padx=16,
-        pady=7,
+        padx=18,
+        pady=8,
+        cursor="hand2",
         font=("Segoe UI", 10, "bold"),
     )
     btn_cancel.pack(side="left")
 
     btn_install = tk.Button(
-        btn_row,
+        footer,
         text="Instalar Agora",
         command=_on_install,
         bg="#16794b",
@@ -460,11 +478,22 @@ def run_gui(default_dir: Path) -> int:
         activebackground="#1d965d",
         activeforeground="#ffffff",
         relief="flat",
-        padx=22,
-        pady=7,
+        padx=24,
+        pady=8,
+        cursor="hand2",
         font=("Segoe UI", 10, "bold"),
     )
     btn_install.pack(side="right")
+
+    # Ajusta tamanho automaticamente ao conteudo real (respeita DPI 100%/125%/150%) e centraliza na tela
+    root.update_idletasks()
+    final_w = max(win_w, root.winfo_reqwidth())
+    final_h = root.winfo_reqheight() + 8
+    screen_w = root.winfo_screenwidth()
+    screen_h = root.winfo_screenheight()
+    pos_x = max(20, (screen_w - final_w) // 2)
+    pos_y = max(20, (screen_h - final_h) // 2)
+    root.geometry(f"{final_w}x{final_h}+{pos_x}+{pos_y}")
 
     root.mainloop()
     return 0

@@ -11,6 +11,7 @@ import yaml
 from src.ai.env_config import mask_api_key, save_gemini_api_key
 from src.main import RaceEngineerApp
 from src.telemetry.monitor import load_settings
+from src.ui.desktop.help_dialog import HelpGuideDialog
 from src.ui.desktop.settings_dialog import SettingsDialog
 from src.ui.desktop.window import PitWallWindow
 
@@ -120,3 +121,68 @@ def test_bat_launcher_crlf_and_python_download_guidance() -> None:
     text = bat_bytes.decode("utf-8")
     assert "https://www.python.org/downloads/windows/" in text
     assert "Add python.exe to PATH" in text
+
+
+def test_help_guide_dialog_pages_images_and_audio_demos(tmp_path: Path, monkeypatch) -> None:
+    qapp = QApplication.instance() or QApplication([])
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    cfg = load_settings(Path("config/settings.yaml"))
+    cfg["ui"] = {"show_discord_card": False}
+    cfg["obs"] = {"enabled": False, "port": 14797}
+    app = RaceEngineerApp(
+        cfg,
+        config_path=tmp_path / "settings.yaml",
+        env_path=tmp_path / ".env",
+        mode="mock",
+        dry_run_audio=True,
+        enable_voice=False,
+    )
+    app.strategist.set_api_key("")
+    app.audio.start()
+
+    try:
+        win = PitWallWindow(app)
+        assert win._btn_help.text() == "Ajuda ?"
+
+        opened_api = {"called": False}
+        dlg = HelpGuideDialog(
+            app,
+            on_open_api_settings=lambda: opened_api.__setitem__("called", True),
+            parent=win,
+        )
+        qapp.processEvents()
+
+        # 5 paginas navegaveis
+        assert dlg._pages.count() == 5
+        assert len(dlg._nav_buttons) == 5
+        for idx in range(5):
+            dlg._select_page(idx)
+            assert dlg._pages.currentIndex() == idx
+
+        # Todas as imagens reais de documentacao carregaram com sucesso
+        assert len(dlg._image_cards) >= 6
+        assert all(card.image_loaded for card in dlg._image_cards)
+
+        # Botoes de exemplo com som existem e reproduzem no AudioPlayer sem erro
+        assert len(dlg._audio_buttons) >= 8
+        ok = dlg.play_audio_sample("Rádio checado, piloto! Teste de áudio da ajuda.")
+        assert ok is True
+        assert "Tocando no rádio" in dlg._lbl_audio_status.text()
+        assert app.audio.wait_until_idle(timeout=5.0)
+
+        # Status sincroniza ao ativar IA
+        assert "Modo Offline" in dlg._lbl_side_status.text()
+        app.strategist.set_api_key("AIzaHelpDialogTest12345")
+        dlg.refresh_ai_status()
+        assert "IA Gemini ATIVA" in dlg._lbl_side_status.text()
+
+        # Botao de configurar chave API dispara callback
+        dlg._trigger_api_settings()
+        assert opened_api["called"] is True
+
+        dlg.close()
+        win.close()
+    finally:
+        app.stop()
+

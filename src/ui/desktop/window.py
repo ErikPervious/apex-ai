@@ -32,6 +32,7 @@ from src.telemetry.state import RaceState, format_lap_time
 from src.ui.desktop.assets import FONT_FAMILY, load_app_fonts
 from src.ui.desktop.bo2_widgets import Bo2InputsWidget, Bo2RelativeWidget, Bo2StandingsWidget
 from src.ui.desktop.dialogs import CrashReportDialog, DiscordWelcomeDialog
+from src.ui.desktop.help_dialog import HelpGuideDialog
 from src.ui.desktop.overlays import OverlayManager
 from src.ui.desktop.settings_dialog import SettingsDialog
 from src.ui.desktop.widgets import (
@@ -160,6 +161,7 @@ class PitWallWindow(QMainWindow):
         self.app.register_overlay_callback(self._on_overlays_config_updated)
 
         QShortcut(QKeySequence("F11"), self, activated=self.toggle_fullscreen)
+        QShortcut(QKeySequence("F1"), self, activated=self._open_help)
 
         self._apply_responsive_scale(force=True)
         self._sync_overlay_menu_state()
@@ -235,9 +237,14 @@ class PitWallWindow(QMainWindow):
         right_box.addWidget(self._btn_ov)
 
         self._btn_cfg = QPushButton("Config")
-        self._btn_cfg.setToolTip("Configurações (Voz, Áudio, Overlays, Alertas)")
+        self._btn_cfg.setToolTip("Configurações (Chave API, Voz, Áudio, Overlays, OBS e Alertas)")
         self._btn_cfg.clicked.connect(self._open_settings)
         right_box.addWidget(self._btn_cfg)
+
+        self._btn_help = QPushButton("Ajuda ?")
+        self._btn_help.setToolTip("Manual Interativo: Sem IA vs Com IA, exemplos com som e guia rápido (F1)")
+        self._btn_help.clicked.connect(self._open_help)
+        right_box.addWidget(self._btn_help)
 
         self._btn_fs = QPushButton("F11")
         self._btn_fs.setToolTip("Tela Cheia (F11)")
@@ -689,6 +696,11 @@ class PitWallWindow(QMainWindow):
         )
         self._btn_ov.setStyleSheet(hbtn_css)
         self._btn_cfg.setStyleSheet(hbtn_css)
+        self._btn_help.setStyleSheet(
+            f"QPushButton {{ background-color: #143247; color: #7dd3fc; border: 1px solid #2b6a94; "
+            f"border-radius: 6px; padding: {px(5)}px {px(10)}px; font-size: {px(11.5)}px; font-weight: 800; }}"
+            f"QPushButton:hover {{ background-color: #1c4763; border-color: #56c8ff; color: #ffffff; }}"
+        )
         self._btn_fs.setStyleSheet(hbtn_css)
         self._btn_send.setStyleSheet(hbtn_css)
         self._ui_cache.pop("mic_on", None)
@@ -920,6 +932,15 @@ class PitWallWindow(QMainWindow):
         dlg.exec()
         if was_configured and not self.app.strategist.is_configured:
             self._offline_banner_dismissed = False
+        self._sync_ai_banner()
+
+    def _open_help(self, _checked: bool = False) -> None:
+        dlg = HelpGuideDialog(
+            self.app,
+            on_open_api_settings=lambda: self._open_settings(focus_api_key=True),
+            parent=self,
+        )
+        dlg.exec()
         self._sync_ai_banner()
 
     def _on_input_submit(self) -> None:

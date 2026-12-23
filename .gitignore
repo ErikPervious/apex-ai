@@ -18,3 +18,8 @@ data/sessions/
 exports/
 .vscode/
 .idea/
+.signing_keys/
+builds/**/*.exe
+builds/**/*.zip
+builds/**/ApexAI/
+*.spec

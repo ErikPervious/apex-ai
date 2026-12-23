@@ -14,13 +14,13 @@ from urllib.parse import parse_qs, urlparse
 from src.telemetry.car_brands import resolve_car_logo_filename
 from src.telemetry.irating_calc import format_irating_k
 from src.telemetry.state import RaceState, RivalInfo, format_lap_time
+from src.version import get_resource_path, get_user_data_dir
 
 logger = logging.getLogger(__name__)
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_FONTS_DIR = _PROJECT_ROOT / "assets" / "fonts"
-_LOGOS_DIR = _PROJECT_ROOT / "assets" / "car_logos"
-OBS_LOCAL_DIR = _PROJECT_ROOT / "obs"
+_FONTS_DIR = get_resource_path("assets", "fonts")
+_LOGOS_DIR = get_resource_path("assets", "car_logos")
+OBS_LOCAL_DIR = get_user_data_dir() / "obs"
 
 OBS_OVERLAY_SPECS: tuple[tuple[str, str, int, int], ...] = (
     ("standings", "Standings BO2 (Grid + Bandeiras + ±iR)", 650, 318),

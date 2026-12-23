@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="assets/branding/apex_ai_banner.png" alt="Apex AI — iRacing Race Engineer" width="820">
+</p>
+
 # Apex AI
 
-Engenheiro de Corrida desktop nativo em Python (`PySide6`) para **iRacing** no Windows: leitura de telemetria a 60 Hz pela SDK oficial, comandos de pit stop e chat por voz em pt-BR (chame por **"Apex"** ou **"Engenheiro"**, ou use **Push-to-Talk** com botão único ou combinação no volante), painel de Pit Wall para segundo monitor, overlays transparentes *click-through* para o monitor principal e estratégia sob demanda com Gemini.
+Engenheiro de Corrida desktop nativo para **iRacing** no Windows: leitura de telemetria a 60 Hz pela SDK oficial, comandos de pit stop e chat por voz em pt-BR (chame por **"Apex"** ou **"Engenheiro"**, ou use **Push-to-Talk** com botão único ou combinação no volante), painel de Pit Wall para segundo monitor, overlays transparentes *click-through* para o monitor principal, atualizador automático assinado (Ed25519 + SHA-256) e estratégia sob demanda com Gemini.
 
 ![Painel de Pit Wall — Apex AI](docs/images/pitwall_hud.png)
 
@@ -72,28 +76,23 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
 
 ## Instalação Rápida (Windows 10/11 — Sem precisar saber programar)
 
-Você **não precisa usar terminal** nem criar arquivos `.env` manualmente:
+### Opção 1 — Instalador Automático (Recomendado · 1 clique, não precisa instalar Python!)
 
-1. **Baixe o Apex AI:** clique no botão verde **Code → Download ZIP** aqui no GitHub e extraia a pasta em qualquer lugar do seu PC (ex: `C:\ApexAI`).
-2. **Dê 2 cliques em `abrir_engenheiro.bat`** (ou `abrir_engenheiro_mock.bat` para testar sem abrir o iRacing):
-   * Se o seu Windows ainda não tiver **Python 3.11+**, o próprio atalho avisa e pergunta se deseja abrir o site oficial do Python (`python.org/downloads/windows/`). **Na primeira tela do instalador do Python, marque a caixinha `[x] Add python.exe to PATH`** e clique em *Install Now*.
-   * Na primeira vez que abrir, o `.bat` cria o ambiente e baixa tudo automaticamente (leva 1–2 minutos; nas próximas vezes abre na hora).
-3. **Ative a IA Gemini (opcional — gratuito):**
-   * Sem chave de API, o app já abre normalmente em **Modo Offline** (comandos de box por voz/clique, overlays transparentes, telemetria 60 Hz e alertas automáticos funcionam 100%).
-   * Para ativar o engenheiro IA que responde qualquer pergunta estratégica, clique no botão **Configurar Chave API** na barra amarela no topo do app (ou em **Config → Inteligência Artificial**), clique em **Abrir Google AI Studio (Criar chave grátis)**, cole a chave e clique em **Salvar e Aplicar**. O aplicativo grava no `.env` e ativa a IA na hora sem precisar reiniciar!
+1. Baixe o instalador oficial **`ApexAI-Setup-*.exe`** em **[GitHub Releases](https://github.com/ErikPervious/apex-ai/releases/latest)**.
+2. Execute o instalador: ele instala tudo automaticamente (Python + bibliotecas já vêm embutidos), cria o ícone do **Apex AI** na Área de Trabalho e no Menu Iniciar e preserva suas configurações nas atualizações.
+3. **Atualizações automáticas e seguras:** sempre que sair uma versão nova, o Apex AI avisa o que há de novo e baixa/verifica a assinatura criptográfica (**Ed25519 + SHA-256**) antes de atualizar sozinho.
+4. **IA Gemini (opcional — gratuito):** sem chave, o app já abre em **Modo Offline** (box, overlays, telemetria e alertas funcionam 100%). Para ativar o estrategista IA, clique em **Configurar Chave API** no topo do app, gere sua chave gratuita no Google AI Studio e cole direto nas Configurações (sem precisar editar `.env`).
 
 <details>
-<summary><b>Instalação manual via PowerShell (para desenvolvedores)</b></summary>
+<summary><b>Opção 2 — Rodar direto pelo código-fonte (.bat automático ou PowerShell)</b></summary>
 
-1. Crie e ative um ambiente virtual Python 3.11+:
+1. Baixe o ZIP do repositório (**Code → Download ZIP**) e extraia a pasta.
+2. Dê 2 cliques em `abrir_engenheiro.bat` (se faltar Python 3.11+, ele abre o site oficial com o aviso de marcar `[x] Add python.exe to PATH`; na 1ª execução cria `.venv` e instala tudo sozinho).
+3. Ou via PowerShell:
    ```powershell
    python -m venv .venv
    .\.venv\Scripts\activate
    pip install -r requirements.txt
-   ```
-2. Copie `.env.example` para `.env` e adicione `GEMINI_API_KEY=...` (ou configure direto na janela de Configurações do app):
-   ```powershell
-   copy .env.example .env
    ```
 
 </details>

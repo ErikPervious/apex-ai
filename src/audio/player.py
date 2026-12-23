@@ -227,7 +227,7 @@ class AudioPlayer:
         label: str | None = None,
     ) -> bool:
         item_key = key or wav_path.stem
-        if not self._can_enqueue(item_key, priority, cooldown_sec):
+        if not self._can_enqueue(item_key, priority, cooldown_sec, bypass_global_cooldown=(cooldown_sec <= 0.0)):
             return False
         self._queue.put(
             _QueuedAudio(
@@ -253,7 +253,7 @@ class AudioPlayer:
         sample_rate: int | None = None,
         label: str | None = None,
     ) -> bool:
-        if not self._can_enqueue(key, priority, cooldown_sec):
+        if not self._can_enqueue(key, priority, cooldown_sec, bypass_global_cooldown=(cooldown_sec <= 0.0)):
             return False
         self._queue.put(
             _QueuedAudio(

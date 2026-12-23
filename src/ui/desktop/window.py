@@ -7,7 +7,7 @@ import threading
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QFont, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -35,6 +35,10 @@ from src.ui.desktop.dialogs import CrashReportDialog, DiscordWelcomeDialog
 from src.ui.desktop.help_dialog import HelpGuideDialog
 from src.ui.desktop.overlays import OverlayManager
 from src.ui.desktop.settings_dialog import SettingsDialog
+from src.ui.desktop.update_dialog import UpdateDialog
+from src.updater.integrity import IntegrityStatus, verify_self_integrity
+from src.updater.updater import ReleaseInfo, check_for_updates
+from src.version import __version__, get_resource_path
 from src.ui.desktop.widgets import (
     CarDiagramWidget,
     DiagBarRow,
@@ -97,6 +101,7 @@ class PitWallWindow(QMainWindow):
 
     _overlays_updated_signal = Signal(dict)
     _crash_report_signal = Signal(object)
+    _update_available_signal = Signal(object)
 
     def __init__(
         self,
@@ -106,16 +111,24 @@ class PitWallWindow(QMainWindow):
         super().__init__()
         self._overlays_updated_signal.connect(self._apply_overlays_on_ui_thread)
         self._crash_report_signal.connect(self._show_crash_dialog_on_ui_thread)
+        self._update_available_signal.connect(self._show_update_dialog_on_ui_thread)
         self.app = app
         self._crash_manager = crash_manager
         self._showing_crash_dialog = False
+        self._integrity_status: IntegrityStatus = verify_self_integrity()
         if self._crash_manager is not None:
             self._crash_manager.set_ui_handler(self._on_crash_report)
         fam = load_app_fonts()
+        ico_path = get_resource_path("assets", "branding", "apex_ai.ico")
+        app_icon = QIcon(str(ico_path)) if ico_path.is_file() else QIcon()
         qt_inst = QApplication.instance()
         if qt_inst is not None:
             qt_inst.setFont(QFont(fam, 9))
-        self.setWindowTitle("Apex AI — Engenheiro de Corrida (iRacing)")
+            if not app_icon.isNull():
+                qt_inst.setWindowIcon(app_icon)
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
+        self.setWindowTitle(f"Apex AI v{__version__} — Engenheiro de Corrida (iRacing)")
         self.resize(1366, 768)
         self.setMinimumSize(1120, 640)
         self.setStyleSheet(build_base_qss(fam))
@@ -145,6 +158,10 @@ class PitWallWindow(QMainWindow):
         self._offline_ai_banner = self._build_offline_ai_banner()
         self._main_lay.addWidget(self._offline_ai_banner)
         self._sync_ai_banner()
+
+        self._integrity_banner = self._build_integrity_warning_banner()
+        self._main_lay.addWidget(self._integrity_banner)
+        self._integrity_banner.setVisible(not self._integrity_status.verified)
 
         self._cols = QHBoxLayout()
         self._cols.setSpacing(10)
@@ -176,6 +193,9 @@ class PitWallWindow(QMainWindow):
 
         if bool((self.app.get_public_settings().get("ui") or {}).get("show_discord_card", True)):
             QTimer.singleShot(350, self._maybe_show_discord_welcome)
+
+        if bool((self.app.get_public_settings().get("ui") or {}).get("auto_check_updates", True)):
+            QTimer.singleShot(2500, self._check_updates_async)
 
     def _make_panel(self, title: str) -> tuple[QFrame, QVBoxLayout]:
         frame = QFrame()
@@ -303,6 +323,25 @@ class PitWallWindow(QMainWindow):
     def _sync_ai_banner(self) -> None:
         should_show = (not self.app.strategist.is_configured) and (not self._offline_banner_dismissed)
         self._offline_ai_banner.setVisible(should_show)
+
+    def _build_integrity_warning_banner(self) -> QFrame:
+        banner = QFrame()
+        banner.setObjectName("integrityBanner")
+        banner.setStyleSheet(
+            "QFrame#integrityBanner { "
+            "background-color: #301216; border: 1.5px solid #e03c4a; border-radius: 7px; }"
+        )
+        lay = QHBoxLayout(banner)
+        lay.setContentsMargins(14, 6, 12, 6)
+        lay.setSpacing(10)
+        lbl = QLabel(
+            f"⚠ ALERTA DE INTEGRIDADE: {self._integrity_status.detail} "
+            "Baixe somente do GitHub oficial (ErikPervious/apex-ai)."
+        )
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet("color: #fecaca; font-size: 11.5px; font-weight: 800; border: none; background: transparent;")
+        lay.addWidget(lbl, 1)
+        return banner
 
     def _build_left_column(self) -> QWidget:
         col = QWidget()
@@ -938,10 +977,48 @@ class PitWallWindow(QMainWindow):
         dlg = HelpGuideDialog(
             self.app,
             on_open_api_settings=lambda: self._open_settings(focus_api_key=True),
+            on_check_updates=self._check_updates_manual,
+            integrity_status=self._integrity_status,
             parent=self,
         )
         dlg.exec()
         self._sync_ai_banner()
+
+    def _check_updates_async(self) -> None:
+        if not self.isVisible():
+            return
+
+        def _worker() -> None:
+            res = check_for_updates()
+            if res.update_available and res.release is not None:
+                self._update_available_signal.emit(res.release)
+
+        threading.Thread(target=_worker, name="UpdateCheck", daemon=True).start()
+
+    def _check_updates_manual(self) -> str:
+        res = check_for_updates()
+        if res.error:
+            return f"⚠ {res.error}"
+        if res.update_available and res.release is not None:
+            self._update_available_signal.emit(res.release)
+            return f"Nova versão v{res.release.version} encontrada!"
+        return f"✓ Você já está na versão mais recente (v{res.current_version})."
+
+    def _show_update_dialog_on_ui_thread(self, release_obj: object) -> None:
+        if not isinstance(release_obj, ReleaseInfo) or not self.isVisible():
+            return
+        dlg = UpdateDialog(
+            release_obj,
+            on_ready_to_restart=self._close_for_update,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _close_for_update(self) -> None:
+        self.close()
+        qt_app = QApplication.instance()
+        if qt_app is not None:
+            qt_app.quit()
 
     def _on_input_submit(self) -> None:
         txt = self._ed_cmd.text().strip()

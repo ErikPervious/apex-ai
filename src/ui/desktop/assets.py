@@ -4,12 +4,12 @@ from pathlib import Path
 from PySide6.QtGui import QFont, QFontDatabase, QPixmap
 
 from src.telemetry.car_brands import _BRAND_KEYWORDS, resolve_car_logo_filename
+from src.version import get_resource_path
 
 FONT_FAMILY: str = "Google Sans"
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]
-_FONTS_DIR = _PROJECT_ROOT / "assets" / "fonts"
-_LOGOS_DIR = _PROJECT_ROOT / "assets" / "car_logos"
+_FONTS_DIR = get_resource_path("assets", "fonts")
+_LOGOS_DIR = get_resource_path("assets", "car_logos")
 
 _FONTS_LOADED = False
 _LOGO_CACHE: dict[str, QPixmap | None] = {}

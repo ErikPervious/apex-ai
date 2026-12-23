@@ -361,7 +361,7 @@ def test_edge_tts_uses_force_close_connector_and_bounded_timeouts(monkeypatch) -
     client = EdgeTTSClient(voice_name="pt-BR-AntonioNeural", rate="+40%")
     out = asyncio.run(client._fetch_mp3("Teste de latencia"))
     assert out == b"fake_mp3"
-    assert captured["connect_timeout"] <= 5
-    assert captured["receive_timeout"] <= 10
+    assert captured["connect_timeout"] <= 10
+    assert captured["receive_timeout"] <= 20
     assert captured["connector"] is not None
     assert captured["connector"].force_close is True

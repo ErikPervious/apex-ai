@@ -19,8 +19,9 @@ from PySide6.QtWidgets import (
 
 from src.diagnostics.crash_reporter import CrashReport, DISCORD_INVITE_URL
 from src.ui.desktop.assets import FONT_FAMILY
+from src.version import get_resource_path
 
-_BRANDING_BANNER = Path(__file__).resolve().parents[3] / "assets" / "branding" / "banner_paddock47.jpg"
+_BRANDING_BANNER = get_resource_path("assets", "branding", "banner_paddock47.jpg")
 
 
 class _RoundedBannerWidget(QWidget):

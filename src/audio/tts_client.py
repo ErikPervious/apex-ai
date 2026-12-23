@@ -165,9 +165,10 @@ class EdgeTTSClient(BaseTTSClient):
             rate=self.rate,
             pitch=self.pitch,
             connector=self._connector if aiohttp is not None else None,
-            connect_timeout=4,
-            receive_timeout=8,
-            retry_delay=0.3,
+            connect_timeout=8,
+            receive_timeout=15,
+            max_retries=3,
+            retry_delay=0.4,
         )
         chunks: list[bytes] = []
         async for chunk in comm.stream():

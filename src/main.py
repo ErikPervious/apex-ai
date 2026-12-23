@@ -4,7 +4,9 @@ import argparse
 from collections import deque
 from datetime import datetime
 import json
+import os
 from pathlib import Path
+import sys
 import threading
 import time
 from typing import Any
@@ -29,6 +31,7 @@ from src.telemetry.lap_analyzer import LapCornerAnalyzer
 from src.telemetry.monitor import create_client, load_settings, render_plain
 from src.telemetry.session_store import SessionStore
 from src.telemetry.state import RaceState
+from src.version import get_resource_path, get_user_data_dir, is_frozen
 
 
 class RaceEngineerApp:
@@ -47,11 +50,14 @@ class RaceEngineerApp:
         self.config_path = config_path
         if env_path is not None:
             self.env_path = env_path
+        elif is_frozen():
+            self.env_path = get_user_data_dir() / ".env"
         elif config_path == Path("config/settings.yaml"):
             self.env_path = Path(".env")
         else:
             self.env_path = config_path.parent / ".env"
 
+        data_root = get_user_data_dir()
         tel_cfg = settings.get("telemetry", {})
         alert_cfg = settings.get("alerts", {})
         audio_cfg = settings.get("audio", {})
@@ -65,18 +71,25 @@ class RaceEngineerApp:
         self._radio_file_lock = threading.Lock()
         self._feed: deque[dict[str, str]] = deque(maxlen=60)
         self._rc_log: deque[dict[str, str]] = deque(maxlen=30)
-        self.session_store = SessionStore(base_dir=Path("data/sessions"), mock_dir=Path("cache/mock_sessions"))
-        self._fallback_radio_log = Path("cache/mock_sessions") / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_radio.jsonl"
+        self.session_store = SessionStore(
+            base_dir=data_root / "data" / "sessions",
+            mock_dir=data_root / "cache" / "mock_sessions",
+        )
+        self._fallback_radio_log = (
+            data_root / "cache" / "mock_sessions" / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_radio.jsonl"
+        )
 
         chosen_mode = mode or tel_cfg.get("mode", "auto")
         self.telemetry: TelemetryClient = create_client(chosen_mode, settings)
         self.tts = create_tts_client(settings)
 
+        raw_cache_dir = Path(audio_cfg.get("cache_dir", "cache/audio"))
+        eff_cache_dir = raw_cache_dir if raw_cache_dir.is_absolute() or not is_frozen() else (data_root / raw_cache_dir)
         self.audio = AudioPlayer(
             output_device=audio_cfg.get("output_device"),
             sample_rate=int(audio_cfg.get("sample_rate", 24000)),
             global_cooldown_sec=float(alert_cfg.get("global_cooldown_sec", 4.0)),
-            cache_dir=Path(audio_cfg.get("cache_dir", "cache/audio")),
+            cache_dir=eff_cache_dir,
             tts_client=self.tts,
             radio_filter=bool(audio_cfg.get("radio_filter", False)),
             dry_run=dry_run_audio,
@@ -105,7 +118,7 @@ class RaceEngineerApp:
 
         coach_cfg = settings.get("coaching", {})
         self.lap_analyzer = LapCornerAnalyzer(
-            output_dir=Path("data/sessions"),
+            output_dir=data_root / "data" / "sessions",
             session_store=self.session_store,
             enabled=merged_rules.get("corner_coaching", True),
             min_callout_interval_sec=float(coach_cfg.get("min_callout_interval_sec", 50.0)),
@@ -683,28 +696,74 @@ def _show_fatal_crash_dialog(report) -> None:
         pass
 
 
+def _resolve_runtime_paths(requested_config: Path | None) -> tuple[Path, Path]:
+    if not is_frozen():
+        cfg_path = requested_config or Path("config/settings.yaml")
+        env_path = Path(".env") if cfg_path == Path("config/settings.yaml") else (cfg_path.parent / ".env")
+        return cfg_path, env_path
+
+    user_dir = get_user_data_dir()
+    cfg_path = requested_config or (user_dir / "config" / "settings.yaml")
+    if not cfg_path.exists():
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        bundled_cfg = get_resource_path("config", "settings.yaml")
+        if bundled_cfg.is_file():
+            cfg_path.write_bytes(bundled_cfg.read_bytes())
+    env_path = user_dir / ".env"
+    return cfg_path, env_path
+
+
+def _ensure_std_streams() -> None:
+    """Em executavel --windowed (PyInstaller), sys.stdout/stderr sao None; redireciona para log gravavel."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    try:
+        log_dir = get_user_data_dir() / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        fh = (log_dir / "apex_ai_runtime.log").open("a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = fh
+        if sys.stderr is None:
+            sys.stderr = fh
+    except Exception:
+        devnull = open(os.devnull, "w", encoding="utf-8")
+        if sys.stdout is None:
+            sys.stdout = devnull
+        if sys.stderr is None:
+            sys.stderr = devnull
+
+
 def main() -> None:
-    load_dotenv()
+    _ensure_std_streams()
     parser = argparse.ArgumentParser(description="Engenheiro de Corrida Hibrido para iRacing (App Desktop Nativo)")
     parser.add_argument("--mode", choices=("auto", "iracing", "mock"), default=None, help="Fonte de telemetria")
-    parser.add_argument("--config", type=Path, default=Path("config/settings.yaml"), help="Arquivo settings.yaml")
+    parser.add_argument("--config", type=Path, default=None, help="Arquivo settings.yaml")
     parser.add_argument("--dry-run-audio", action="store_true", help="Executa sem reproduzir audio no dispositivo")
     parser.add_argument("--no-ui", action="store_true", help="Executa apenas no terminal (sem janela desktop)")
     parser.add_argument("--no-voice", action="store_true", help="Nao inicia a escuta continua do microfone")
     parser.add_argument("--ask", type=str, default=None, help="Executa uma pergunta/comando unico e encerra")
     args = parser.parse_args()
 
+    cfg_path, env_path = _resolve_runtime_paths(args.config)
+    load_dotenv(env_path)
+    if not is_frozen():
+        load_dotenv()
+
     one_shot = bool(args.ask)
-    crash_manager = GlobalCrashManager(mode=args.mode or "auto")
+    crash_manager = GlobalCrashManager(
+        mode=args.mode or ("iracing" if is_frozen() else "auto"),
+        log_dir=get_user_data_dir() / "logs" / "crashes",
+    )
     crash_manager.install()
     app: RaceEngineerApp | None = None
 
     try:
-        settings = load_settings(args.config)
+        settings = load_settings(cfg_path)
         app = RaceEngineerApp(
             settings=settings,
-            config_path=args.config,
-            mode=args.mode,
+            config_path=cfg_path,
+            env_path=env_path,
+            mode=args.mode or ("iracing" if is_frozen() else None),
             dry_run_audio=args.dry_run_audio,
             enable_voice=False if (one_shot or args.no_voice) else None,
         )

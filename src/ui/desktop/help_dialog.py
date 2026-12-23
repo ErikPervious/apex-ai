@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import io
 import itertools
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+try:
+    import av
+except ImportError:  # pragma: no cover
+    av = None
+
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -24,13 +30,28 @@ from src.ai.env_config import GEMINI_STUDIO_URL
 from src.audio.alerts import AlertPriority
 from src.diagnostics.crash_reporter import DISCORD_INVITE_URL
 from src.ui.desktop.assets import FONT_FAMILY, load_app_fonts
+from src.updater.integrity import IntegrityStatus, verify_self_integrity
+from src.version import __version__, get_resource_path
 
 if TYPE_CHECKING:
     from src.main import RaceEngineerApp
 
-_ROOT_DIR = Path(__file__).resolve().parents[3]
-_DOCS_IMG_DIR = _ROOT_DIR / "docs" / "images"
-_BANNER_PADDOCK = _ROOT_DIR / "assets" / "branding" / "banner_paddock47.jpg"
+_DOCS_IMG_DIR = get_resource_path("docs", "images")
+_HELP_AUDIO_DIR = get_resource_path("assets", "audio", "help_demos")
+_BANNER_PADDOCK = get_resource_path("assets", "branding", "banner_paddock47.jpg")
+_BANNER_APEX = get_resource_path("assets", "branding", "apex_ai_banner.png")
+
+
+def _decode_mp3_file_to_pcm(mp3_path: Path, sample_rate: int = 24000) -> bytes:
+    if av is None or not mp3_path.is_file():
+        return b""
+    container = av.open(io.BytesIO(mp3_path.read_bytes()), format="mp3")
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=sample_rate)
+    parts: list[bytes] = []
+    for frame in container.decode(audio=0):
+        for rframe in resampler.resample(frame):
+            parts.append(rframe.to_ndarray().tobytes())
+    return b"".join(parts)
 
 
 class _ImagePreviewCard(QFrame):
@@ -93,18 +114,25 @@ class HelpGuideDialog(QDialog):
         self,
         app: RaceEngineerApp,
         on_open_api_settings: Callable[[], None] | None = None,
+        on_check_updates: Callable[[], str] | None = None,
+        integrity_status: IntegrityStatus | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.app = app
         self._on_open_api_settings = on_open_api_settings
+        self._on_check_updates = on_check_updates
+        self._integrity_status = integrity_status or verify_self_integrity()
         self._demo_seq = itertools.count(1)
         self._nav_buttons: list[QPushButton] = []
         self._image_cards: list[_ImagePreviewCard] = []
         self._audio_buttons: list[QPushButton] = []
         fam = load_app_fonts()
+        ico_path = get_resource_path("assets", "branding", "apex_ai.ico")
+        if ico_path.is_file():
+            self.setWindowIcon(QIcon(str(ico_path)))
 
-        self.setWindowTitle("Ajuda & Manual Interativo — Apex AI")
+        self.setWindowTitle(f"Ajuda & Manual Interativo — Apex AI v{__version__}")
         self.resize(1060, 750)
         self.setMinimumSize(900, 620)
         self.setStyleSheet(
@@ -180,10 +208,10 @@ class HelpGuideDialog(QDialog):
         lay.setContentsMargins(14, 18, 14, 16)
         lay.setSpacing(6)
 
-        lbl_brand = QLabel("APEX AI")
-        lbl_brand.setStyleSheet("color: #56c8ff; font-size: 16px; font-weight: 900; letter-spacing: 1.2px;")
+        lbl_brand = QLabel(f"APEX AI  v{__version__}")
+        lbl_brand.setStyleSheet("color: #56c8ff; font-size: 15px; font-weight: 900; letter-spacing: 1px;")
         lbl_sub = QLabel("Manual Interativo do Piloto")
-        lbl_sub.setStyleSheet("color: #8fa0b5; font-size: 11px; font-weight: 600; margin-bottom: 8px;")
+        lbl_sub.setStyleSheet("color: #8fa0b5; font-size: 11px; font-weight: 600; margin-bottom: 6px;")
         lay.addWidget(lbl_brand)
         lay.addWidget(lbl_sub)
 
@@ -208,22 +236,45 @@ class HelpGuideDialog(QDialog):
 
         lay.addStretch()
 
+        if self._on_check_updates is not None:
+            self._btn_check_upd = QPushButton("Verificar Atualizações")
+            self._btn_check_upd.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._btn_check_upd.clicked.connect(self._run_manual_update_check)
+            lay.addWidget(self._btn_check_upd)
+
+        ver_ok = self._integrity_status.verified
         tip_card = QFrame()
         tip_card.setStyleSheet(
-            "QFrame { background: #16202d; border: 1px solid #26364a; border-radius: 8px; }"
+            f"QFrame {{ background: {'#16202d' if ver_ok else '#301418'}; "
+            f"border: 1px solid {'#26364a' if ver_ok else '#b91c1c'}; border-radius: 8px; }}"
         )
         tl = QVBoxLayout(tip_card)
         tl.setContentsMargins(10, 9, 10, 9)
         tl.setSpacing(4)
-        t1 = QLabel("DICA DE ATALHO")
-        t1.setStyleSheet("color: #56c8ff; font-size: 9.5px; font-weight: 800; letter-spacing: 0.7px; border: none;")
-        t2 = QLabel("Pressione F1 a qualquer momento no painel para abrir esta Ajuda.")
+        t1 = QLabel("INTEGRIDADE & ATALHO" if ver_ok else "ALERTA DE INTEGRIDADE")
+        t1.setStyleSheet(
+            f"color: {'#4ade80' if ver_ok else '#fca5a5'}; font-size: 9.5px; font-weight: 800; letter-spacing: 0.7px; border: none;"
+        )
+        t2 = QLabel(f"{self._integrity_status.detail}\nAtalho: F1 abre esta Ajuda.")
         t2.setWordWrap(True)
-        t2.setStyleSheet("color: #b7c6d8; font-size: 10.5px; border: none;")
+        t2.setStyleSheet("color: #b7c6d8; font-size: 10px; border: none;")
         tl.addWidget(t1)
         tl.addWidget(t2)
         lay.addWidget(tip_card)
         return side
+
+    def _run_manual_update_check(self) -> None:
+        if self._on_check_updates is None:
+            return
+        self._btn_check_upd.setEnabled(False)
+        self._btn_check_upd.setText("Verificando...")
+        self._lbl_audio_status.setText("Consultando GitHub Releases oficial...")
+        try:
+            msg = self._on_check_updates()
+            self._lbl_audio_status.setText(msg)
+        finally:
+            self._btn_check_upd.setEnabled(True)
+            self._btn_check_upd.setText("Verificar Atualizações")
 
     def _build_footer(self) -> QFrame:
         bar = QFrame()
@@ -356,6 +407,7 @@ class HelpGuideDialog(QDialog):
         pilot_says: str,
         engineer_reply: str,
         what_happens: str,
+        demo_id: str | None = None,
         audio_text: str | None = None,
         alert_id: str | None = None,
     ) -> QFrame:
@@ -377,13 +429,15 @@ class HelpGuideDialog(QDialog):
         top.addWidget(badge)
         top.addStretch()
 
-        if audio_text or engineer_reply or alert_id:
+        if demo_id or audio_text or engineer_reply or alert_id:
             btn = QPushButton("🔊 Ouvir exemplo")
             btn.setProperty("class", "audioBtn")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             spoken = audio_text or engineer_reply
             btn.clicked.connect(
-                lambda _=False, txt=spoken, aid=alert_id, b=btn: self.play_audio_sample(txt, alert_id=aid, button=b)
+                lambda _=False, txt=spoken, did=demo_id, aid=alert_id, b=btn: self.play_audio_sample(
+                    txt, demo_id=did, alert_id=aid, button=b
+                )
             )
             self._audio_buttons.append(btn)
             top.addWidget(btn)
@@ -412,14 +466,31 @@ class HelpGuideDialog(QDialog):
         self,
         text: str,
         *,
+        demo_id: str | None = None,
         alert_id: str | None = None,
         button: QPushButton | None = None,
     ) -> bool:
-        """Toca um exemplo real na voz do engenheiro usando o AudioPlayer do app."""
+        """Toca um exemplo real na voz do engenheiro (usa MP3 local em ~3 ms sem depender de internet)."""
         seq = next(self._demo_seq)
         played = False
         try:
-            if alert_id:
+            # 1) Prioridade maxima: clipe MP3 local pre-gerado (0 ms offline, zero timeout!)
+            if demo_id:
+                mp3_path = get_resource_path("assets", "audio", "help_demos", f"{demo_id}.mp3")
+                if mp3_path.is_file():
+                    pcm = _decode_mp3_file_to_pcm(mp3_path, sample_rate=self.app.audio.sample_rate)
+                    if pcm:
+                        played = self.app.audio.enqueue_pcm(
+                            pcm_bytes=pcm,
+                            key=f"help_demo_pcm_{seq}",
+                            priority=AlertPriority.CRITICAL,
+                            cooldown_sec=0.0,
+                            category="help_demo",
+                            sample_rate=self.app.audio.sample_rate,
+                            label=text,
+                        )
+            # 2) Cache local .wav de alertas fixos
+            if not played and alert_id:
                 wav_path = self.app.audio.cache_dir / f"{alert_id}.wav"
                 if wav_path.exists():
                     played = self.app.audio.enqueue_wav(
@@ -430,6 +501,7 @@ class HelpGuideDialog(QDialog):
                         category="help_demo",
                         label=text,
                     )
+            # 3) Fallback online via TTS (com timeouts estendidos)
             if not played:
                 played = self.app.audio.enqueue_tts(
                     text,
@@ -487,6 +559,7 @@ class HelpGuideDialog(QDialog):
         btn_intro.clicked.connect(
             lambda: self.play_audio_sample(
                 "Rádio checado, piloto! Apex AI pronto na escuta. Foco na pista que eu cuido do box, dos overlays e da estratégia.",
+                demo_id="intro",
                 button=btn_intro,
             )
         )
@@ -587,6 +660,7 @@ class HelpGuideDialog(QDialog):
                 pilot_says="Apex, quero entrar no box e apenas abastecer 50 litros",
                 engineer_reply="Confirmado: demais serviços de box desmarcados, apenas 50 litros de combustível, macro de chat 1 enviada.",
                 what_happens="Desmarca pneus/para-brisa/reparo automaticamente, programa exatamente 50 L (limitado ao tanque) e avisa no chat do iRacing.",
+                demo_id="offline_box_exclusive",
             )
         )
         lay.addWidget(
@@ -597,6 +671,7 @@ class HelpGuideDialog(QDialog):
                 pilot_says="Apex, combustível até o fim e troca só os pneus dianteiros",
                 engineer_reply="Confirmado: 38 litros calculados até o fim, troca dos pneus dianteiros.",
                 what_happens="Calcula o consumo real por volta da sessão + margem de segurança e marca apenas LF e RF no Black Box.",
+                demo_id="offline_fuel_tires",
             )
         )
         lay.addWidget(
@@ -607,6 +682,7 @@ class HelpGuideDialog(QDialog):
                 pilot_says="Apex, coloca pneu de chuva no box e ativa reparo rápido",
                 engineer_reply="Confirmado: composto selecionado: pneu de chuva (Wet), troca dos quatro pneus, reparo rápido ativado.",
                 what_happens="Alterna o composto oficial da SDK (Dry/Wet), seleciona os 4 pneus e marca Fast Repair. Também aceita 'limpa o box' para zerar tudo.",
+                demo_id="offline_wet_repair",
             )
         )
 
@@ -633,6 +709,7 @@ class HelpGuideDialog(QDialog):
                 pilot_says="Apex, oculta o overlay de grid  /  ativa o overlay de pedais  /  destrava os overlays",
                 engineer_reply="Confirmado: overlay de grid ocultado.",
                 what_happens="Mostra, oculta, trava (click-through) ou destrava qualquer overlay no Monitor 1 sem tirar a mão do volante.",
+                demo_id="offline_overlay_hide",
             )
         )
 
@@ -645,6 +722,7 @@ class HelpGuideDialog(QDialog):
                 pilot_says="",
                 engineer_reply="Atenção, combustível baixo. Três voltas restantes.",
                 what_happens="Dispara automaticamente quando a autonomia cai para o limite configurado. Você pode ligar/desligar cada alerta individualmente nas Configurações.",
+                demo_id="offline_fuel_low",
                 alert_id="fuel_low",
             )
         )
@@ -656,6 +734,7 @@ class HelpGuideDialog(QDialog):
                 pilot_says="",
                 engineer_reply="Aguarde! Tráfego chegando em 2.1 segundos. Segure fora da pista.",
                 what_happens="Quando você sai da pista ou roda, avisa se há tráfego chegando (HOLD / Caution) e libera quando a pista ficar limpa (Clear).",
+                demo_id="offline_rejoin_hold",
             )
         )
 
@@ -717,6 +796,7 @@ class HelpGuideDialog(QDialog):
                 pilot_says="Apex, vale a pena parar agora ou estender o stint?",
                 engineer_reply="Você tem 18 litros no tanque para seis voltas e meia. O P3 virou dois décimos mais lento na última volta, boa janela para tentar o undercut.",
                 what_happens="Cruza seu combustível restante, voltas da corrida, ritmo dos 3 últimos giros e tempo do rival à frente.",
+                demo_id="ai_undercut",
             )
         )
         lay.addWidget(
@@ -727,6 +807,7 @@ class HelpGuideDialog(QDialog):
                 pilot_says="Como estão os pneus?  →  (10 segundos depois)  →  E eles aguentam até o fim?",
                 engineer_reply="Você já rodou oito voltas nesse stint com desgaste moderado e queda de ritmo baixa. Dá para ir até o fim sem trocar se segurar as freadas na curva um.",
                 what_happens="O engenheiro lembra das últimas 6 trocas do rádio para entender perguntas curtas como 'e ele?', 'eles aguentam?', 'e no box?'.",
+                demo_id="ai_memory_tires",
             )
         )
         lay.addWidget(
@@ -737,6 +818,7 @@ class HelpGuideDialog(QDialog):
                 pilot_says="Apex, em qual curva estou perdendo mais tempo?",
                 engineer_reply="Na curva três você perdeu quatro décimos no apex em relação à sua melhor passagem. Tente soltar o freio um pouco antes e carregar mais velocidade mínima.",
                 what_happens="Usa o mapeamento automático de curvas da sessão comparando velocidade de entrada, apex, saída e uso de ABS.",
+                demo_id="ai_corners",
             )
         )
         lay.addWidget(
@@ -747,6 +829,7 @@ class HelpGuideDialog(QDialog):
                 pilot_says="Qual o SOF da sala, quanto de iRating estou ganhando e o que está marcado no box?",
                 engineer_reply="SOF da sala em 1.850 e em P4 você está ganhando cerca de 28 pontos de iRating. No box está programado apenas 45 litros, sem troca de pneus.",
                 what_happens="Lê o cálculo Elo ao vivo, o Strength of Field real da sala e decodifica as flags oficiais do Black Box de pit stop.",
+                demo_id="ai_sof_box",
             )
         )
 

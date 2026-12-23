@@ -40,6 +40,14 @@ def _read_bundled_version() -> str:
 
 
 def _default_install_dir() -> Path:
+    # Se ja houver instalacao anterior registrada no Windows, reutiliza o mesmo diretorio automaticamente
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_REG_PATH) as key:
+            existing, _ = winreg.QueryValueEx(key, "InstallLocation")
+            if isinstance(existing, str) and existing.strip():
+                return Path(existing.strip())
+    except OSError:
+        pass
     base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
     return base / "ApexAI"
 
@@ -147,13 +155,24 @@ def perform_install(
 
     if on_progress:
         on_progress(5, "Verificando se há instância aberta do Apex AI...")
-    _wait_for_app_exit(exe_path, timeout_sec=10.0)
+    _wait_for_app_exit(exe_path, timeout_sec=12.0)
 
-    # Limpa apenas a pasta 'app' (preserva 'user_data' com .env, settings.yaml e sessoes do piloto!)
+    # Limpa apenas a pasta 'app' com retry (aguarda DLLs do Qt/PortAudio terminarem de descarregar)
+    # Preserva 'user_data' com .env, settings.yaml e sessoes do piloto!
     if app_dir.exists():
         if on_progress:
-            on_progress(12, "Removendo arquivos da versão anterior (mantendo suas configurações)...")
-        shutil.rmtree(app_dir, ignore_errors=False)
+            on_progress(12, "Atualizando arquivos do aplicativo (mantendo suas configurações)...")
+        last_err: Exception | None = None
+        for _ in range(30):
+            try:
+                shutil.rmtree(app_dir, ignore_errors=False)
+                last_err = None
+                break
+            except PermissionError as exc:
+                last_err = exc
+                time.sleep(0.5)
+        if last_err is not None:
+            raise last_err
     app_dir.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(payload_zip, "r") as zf:

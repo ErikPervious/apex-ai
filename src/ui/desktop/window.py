@@ -102,6 +102,7 @@ class PitWallWindow(QMainWindow):
     _overlays_updated_signal = Signal(dict)
     _crash_report_signal = Signal(object)
     _update_available_signal = Signal(object)
+    _version_pill_done_signal = Signal()
 
     def __init__(
         self,
@@ -112,6 +113,7 @@ class PitWallWindow(QMainWindow):
         self._overlays_updated_signal.connect(self._apply_overlays_on_ui_thread)
         self._crash_report_signal.connect(self._show_crash_dialog_on_ui_thread)
         self._update_available_signal.connect(self._show_update_dialog_on_ui_thread)
+        self._version_pill_done_signal.connect(self._restore_version_pill)
         self.app = app
         self._crash_manager = crash_manager
         self._showing_crash_dialog = False
@@ -265,6 +267,11 @@ class PitWallWindow(QMainWindow):
         self._btn_help.setToolTip("Manual Interativo: Sem IA vs Com IA, exemplos com som e guia rápido (F1)")
         self._btn_help.clicked.connect(self._open_help)
         right_box.addWidget(self._btn_help)
+
+        self._btn_ver = QPushButton(f"v{__version__}")
+        self._btn_ver.setToolTip(f"Apex AI v{__version__} — clique para verificar atualizações")
+        self._btn_ver.clicked.connect(self._on_version_pill_clicked)
+        right_box.addWidget(self._btn_ver)
 
         self._btn_fs = QPushButton("F11")
         self._btn_fs.setToolTip("Tela Cheia (F11)")
@@ -740,6 +747,11 @@ class PitWallWindow(QMainWindow):
             f"border-radius: 6px; padding: {px(5)}px {px(10)}px; font-size: {px(11.5)}px; font-weight: 800; }}"
             f"QPushButton:hover {{ background-color: #1c4763; border-color: #56c8ff; color: #ffffff; }}"
         )
+        self._btn_ver.setStyleSheet(
+            f"QPushButton {{ background-color: #14261f; color: #4ade80; border: 1px solid #236342; "
+            f"border-radius: 6px; padding: {px(5)}px {px(8)}px; font-size: {px(10.5)}px; font-weight: 800; }}"
+            f"QPushButton:hover {{ background-color: #1a352a; border-color: #4ade80; color: #ffffff; }}"
+        )
         self._btn_fs.setStyleSheet(hbtn_css)
         self._btn_send.setStyleSheet(hbtn_css)
         self._ui_cache.pop("mic_on", None)
@@ -994,6 +1006,21 @@ class PitWallWindow(QMainWindow):
                 self._update_available_signal.emit(res.release)
 
         threading.Thread(target=_worker, name="UpdateCheck", daemon=True).start()
+
+    def _on_version_pill_clicked(self, _checked: bool = False) -> None:
+        self._btn_ver.setEnabled(False)
+        self._btn_ver.setText("...")
+
+        def _worker() -> None:
+            msg = self._check_updates_manual()
+            self.app._add_feed("pit", "UPDATE", msg)
+            self._version_pill_done_signal.emit()
+
+        threading.Thread(target=_worker, name="ManualUpdateCheck", daemon=True).start()
+
+    def _restore_version_pill(self) -> None:
+        self._btn_ver.setText(f"v{__version__}")
+        self._btn_ver.setEnabled(True)
 
     def _check_updates_manual(self) -> str:
         res = check_for_updates()

@@ -217,3 +217,53 @@ def test_update_dialog_and_branding_assets_exist() -> None:
     assert dlg.btn_update.text() == "Atualizar Agora"
     assert "Melhoria 1" in dlg.txt_notes.toPlainText()
     dlg.close()
+
+
+def test_perform_install_succeeds_even_when_cwd_is_inside_app_dir(tmp_path: Path, monkeypatch) -> None:
+    import zipfile
+    import scripts.installer_gui as ig
+
+    install_dir = tmp_path / "ApexAI"
+    app_dir = install_dir / "app"
+    user_data = install_dir / "user_data"
+    app_dir.mkdir(parents=True)
+    user_data.mkdir(parents=True)
+
+    # Simula instalacao anterior + .env do usuario
+    (app_dir / "ApexAI.exe").write_bytes(b"OLD_EXE_V100")
+    (app_dir / "old_leftover.dll").write_bytes(b"OLD_DLL")
+    (user_data / ".env").write_text("GEMINI_API_KEY=keep_me\n", encoding="utf-8")
+
+    # Monta bundle falso com payload zip + icone
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    (bundle_dir / "payload_version.txt").write_text("1.0.2", encoding="utf-8")
+    (bundle_dir / "apex_ai.ico").write_bytes(b"FAKE_ICO_DATA")
+    with zipfile.ZipFile(bundle_dir / "apex_ai_payload.zip", "w") as zf:
+        zf.writestr("ApexAI.exe", b"NEW_EXE_V102")
+        zf.writestr("_internal/assets/branding/apex_ai.ico", b"FAKE_ICO_DATA")
+
+    monkeypatch.setattr(ig, "_bundle_root", lambda: bundle_dir)
+    monkeypatch.setattr(ig, "_register_uninstaller", lambda *args, **kwargs: None)
+
+    orig_cwd = os.getcwd()
+    try:
+        # Reproduz exatamente o bug: instalador herdando CWD de dentro de app/
+        os.chdir(app_dir)
+        exe = ig.perform_install(
+            install_dir,
+            create_desktop=False,
+            create_start_menu=False,
+            create_mock_shortcut=False,
+        )
+    finally:
+        os.chdir(orig_cwd)
+
+    assert exe == app_dir / "ApexAI.exe"
+    assert exe.read_bytes() == b"NEW_EXE_V102"
+    assert not (app_dir / "old_leftover.dll").exists()
+    assert not (install_dir / "app_staging").exists()
+    assert not (install_dir / "app_old").exists()
+    assert (install_dir / "apex_ai.ico").read_bytes() == b"FAKE_ICO_DATA"
+    assert (user_data / ".env").read_text(encoding="utf-8") == "GEMINI_API_KEY=keep_me\n"
+

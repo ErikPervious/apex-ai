@@ -6,8 +6,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import traceback
 import winreg
 import zipfile
 
@@ -100,16 +102,49 @@ def _unregister_uninstaller() -> None:
         pass
 
 
-def _wait_for_app_exit(exe_path: Path, timeout_sec: float = 10.0) -> None:
+def _safe_chdir_temp() -> None:
+    """Garante que o instalador nunca segure handle de diretorio dentro de install_dir/app."""
+    try:
+        os.chdir(tempfile.gettempdir())
+    except OSError:
+        pass
+
+
+def _is_exe_locked(exe_path: Path) -> bool:
     if not exe_path.exists():
-        return
+        return False
+    try:
+        with exe_path.open("r+b"):
+            return False
+    except OSError:
+        return True
+
+
+def _wait_for_app_exit(exe_path: Path, timeout_sec: float = 10.0) -> bool:
+    if not exe_path.exists():
+        return True
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
-        try:
-            with exe_path.open("r+b"):
-                return
-        except OSError:
-            time.sleep(0.35)
+        if not _is_exe_locked(exe_path):
+            return True
+        time.sleep(0.35)
+    return not _is_exe_locked(exe_path)
+
+
+def _terminate_running_app(exe_path: Path, wait_sec: float = 5.0) -> None:
+    if _wait_for_app_exit(exe_path, timeout_sec=wait_sec):
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/IM", "ApexAI.exe"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        pass
+    _wait_for_app_exit(exe_path, timeout_sec=5.0)
+    time.sleep(0.3)
 
 
 def _desktop_dir() -> Path:
@@ -145,53 +180,102 @@ def perform_install(
     create_mock_shortcut: bool = True,
     on_progress=None,
 ) -> Path:
+    _safe_chdir_temp()
     payload_zip = _bundle_root() / "apex_ai_payload.zip"
     if not payload_zip.is_file():
         raise FileNotFoundError(f"Pacote interno não encontrado: {payload_zip}")
 
     version = _read_bundled_version()
+    install_dir.mkdir(parents=True, exist_ok=True)
     app_dir = install_dir / "app"
+    staging_dir = install_dir / "app_staging"
+    backup_dir = install_dir / "app_old"
     exe_path = app_dir / "ApexAI.exe"
 
-    if on_progress:
-        on_progress(5, "Verificando se há instância aberta do Apex AI...")
-    _wait_for_app_exit(exe_path, timeout_sec=12.0)
-
-    # Limpa apenas a pasta 'app' com retry (aguarda DLLs do Qt/PortAudio terminarem de descarregar)
-    # Preserva 'user_data' com .env, settings.yaml e sessoes do piloto!
-    if app_dir.exists():
-        if on_progress:
-            on_progress(12, "Atualizando arquivos do aplicativo (mantendo suas configurações)...")
-        last_err: Exception | None = None
-        for _ in range(30):
-            try:
-                shutil.rmtree(app_dir, ignore_errors=False)
-                last_err = None
-                break
-            except PermissionError as exc:
-                last_err = exc
-                time.sleep(0.5)
-        if last_err is not None:
-            raise last_err
-    app_dir.mkdir(parents=True, exist_ok=True)
+    # 1) Extrai primeiro em staging (se falhar, a instalacao atual permanece intacta)
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir, ignore_errors=True)
+    staging_dir.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(payload_zip, "r") as zf:
         members = zf.infolist()
         total = max(1, len(members))
         for idx, member in enumerate(members, start=1):
-            zf.extract(member, app_dir)
+            zf.extract(member, staging_dir)
             if on_progress and (idx % 20 == 0 or idx == total):
-                pct = 15 + int((idx / total) * 70)
-                on_progress(pct, f"Extraindo arquivos ({idx}/{total})...")
+                pct = 10 + int((idx / total) * 65)
+                on_progress(pct, f"Preparando arquivos ({idx}/{total})...")
 
-    icon_dest = app_dir / "_internal" / "assets" / "branding" / "apex_ai.ico"
-    if not icon_dest.is_file():
-        bundled_ico = _bundle_root() / "apex_ai.ico"
-        if bundled_ico.is_file():
-            icon_dest = install_dir / "apex_ai.ico"
-            shutil.copy2(bundled_ico, icon_dest)
+    if not (staging_dir / "ApexAI.exe").is_file():
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise RuntimeError("Pacote de atualização inválido: ApexAI.exe ausente após extração.")
+
+    # 2) So encerra o app antigo depois que o staging esta 100% pronto
+    if on_progress:
+        on_progress(78, "Encerrando instância aberta do Apex AI...")
+    _terminate_running_app(exe_path, wait_sec=5.0)
+
+    # 3) Troca atomica segura de app_dir (preserva user_data/ com .env, settings.yaml e sessoes)
+    if on_progress:
+        on_progress(82, "Aplicando nova versão (mantendo suas configurações)...")
+    if app_dir.exists():
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        swapped = False
+        for _ in range(10):
+            try:
+                app_dir.rename(backup_dir)
+                swapped = True
+                break
+            except OSError:
+                time.sleep(0.4)
+
+        if swapped:
+            try:
+                staging_dir.rename(app_dir)
+            except Exception:
+                # Reverte se o rename de staging falhar
+                if not app_dir.exists() and backup_dir.exists():
+                    try:
+                        backup_dir.rename(app_dir)
+                    except OSError:
+                        pass
+                raise
+            shutil.rmtree(backup_dir, ignore_errors=True)
         else:
-            icon_dest = exe_path
+            # Fallback: substitui apenas itens internos de app_dir sem exigir remover a raiz app/
+            for child in list(app_dir.iterdir()):
+                for _ in range(10):
+                    try:
+                        if child.is_dir():
+                            shutil.rmtree(child)
+                        else:
+                            child.unlink(missing_ok=True)
+                        break
+                    except OSError:
+                        time.sleep(0.4)
+            for child in list(staging_dir.iterdir()):
+                dest = app_dir / child.name
+                if dest.exists():
+                    if dest.is_dir():
+                        shutil.rmtree(dest, ignore_errors=True)
+                    else:
+                        dest.unlink(missing_ok=True)
+                shutil.move(str(child), str(dest))
+            shutil.rmtree(staging_dir, ignore_errors=True)
+    else:
+        staging_dir.rename(app_dir)
+
+    # 4) Icone estavel fora de app/ para nunca quebrar atalhos durante atualizacoes
+    icon_dest = install_dir / "apex_ai.ico"
+    bundled_ico = _bundle_root() / "apex_ai.ico"
+    app_ico = app_dir / "_internal" / "assets" / "branding" / "apex_ai.ico"
+    if bundled_ico.is_file():
+        shutil.copy2(bundled_ico, icon_dest)
+    elif app_ico.is_file():
+        shutil.copy2(app_ico, icon_dest)
+    elif not icon_dest.is_file():
+        icon_dest = exe_path
 
     # Copia o proprio instalador como desinstalador local
     uninstaller_exe = install_dir / "Uninstall_ApexAI.exe"
@@ -253,8 +337,9 @@ def perform_install(
 
 
 def perform_uninstall(install_dir: Path) -> None:
+    _safe_chdir_temp()
     app_dir = install_dir / "app"
-    _wait_for_app_exit(app_dir / "ApexAI.exe", timeout_sec=6.0)
+    _terminate_running_app(app_dir / "ApexAI.exe", wait_sec=6.0)
     if app_dir.exists():
         shutil.rmtree(app_dir, ignore_errors=True)
     desk = _desktop_dir()
@@ -519,6 +604,7 @@ def run_gui(default_dir: Path) -> int:
 
 
 def main() -> int:
+    _safe_chdir_temp()
     parser = argparse.ArgumentParser(description="Instalador oficial do Apex AI")
     parser.add_argument("--silent", action="store_true", help="Instala/atualiza silenciosamente sem janela")
     parser.add_argument("--relaunch", action="store_true", help="Reabre o Apex AI apos instalacao silenciosa")
@@ -526,31 +612,53 @@ def main() -> int:
     parser.add_argument("--install-dir", type=Path, default=_default_install_dir(), help="Pasta de instalacao")
     args = parser.parse_args()
 
-    if args.uninstall:
-        perform_uninstall(args.install_dir)
-        if not args.silent:
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showinfo(
-                f"{APP_NAME} Removido",
-                f"{APP_NAME} foi desinstalado.\n\n"
-                "Suas configurações pessoais (user_data) foram mantidas por segurança.",
+    try:
+        if args.uninstall:
+            perform_uninstall(args.install_dir)
+            if not args.silent:
+                root = tk.Tk()
+                root.withdraw()
+                messagebox.showinfo(
+                    f"{APP_NAME} Removido",
+                    f"{APP_NAME} foi desinstalado.\n\n"
+                    "Suas configurações pessoais (user_data) foram mantidas por segurança.",
+                )
+                root.destroy()
+            return 0
+
+        if args.silent:
+            exe = perform_install(
+                args.install_dir,
+                create_desktop=True,
+                create_start_menu=True,
+                create_mock_shortcut=True,
             )
-            root.destroy()
-        return 0
+            if args.relaunch:
+                _launch_app(exe)
+            return 0
 
-    if args.silent:
-        exe = perform_install(
-            args.install_dir,
-            create_desktop=True,
-            create_start_menu=True,
-            create_mock_shortcut=True,
-        )
-        if args.relaunch:
-            _launch_app(exe)
-        return 0
-
-    return run_gui(args.install_dir)
+        return run_gui(args.install_dir)
+    except Exception as exc:
+        log_path = args.install_dir / "user_data" / "logs" / "installer.log"
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] ERRO: {exc}\n")
+                fh.write(traceback.format_exc())
+        except Exception:
+            pass
+        if not args.silent:
+            try:
+                root = tk.Tk()
+                root.withdraw()
+                messagebox.showerror(
+                    f"Erro — {APP_NAME}",
+                    f"Falha ao executar o instalador:\n{exc}\n\nLog salvo em:\n{log_path}",
+                )
+                root.destroy()
+            except Exception:
+                pass
+        return 1
 
 
 if __name__ == "__main__":

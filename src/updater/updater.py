@@ -219,6 +219,7 @@ def launch_verified_installer(installer_path: Path) -> None:
         raise FileNotFoundError(f"Instalador não encontrado: {installer_path}")
     subprocess.Popen(
         [str(installer_path), "--silent", "--relaunch"],
+        cwd=str(installer_path.parent),
         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         close_fds=True,

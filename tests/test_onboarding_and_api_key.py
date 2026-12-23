@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+import yaml
+
+from src.ai.env_config import mask_api_key, save_gemini_api_key
+from src.main import RaceEngineerApp
+from src.telemetry.monitor import load_settings
+from src.ui.desktop.settings_dialog import SettingsDialog
+from src.ui.desktop.window import PitWallWindow
+
+
+def test_save_gemini_api_key_creates_updates_and_clears_env(tmp_path: Path, monkeypatch) -> None:
+    env_file = tmp_path / ".env"
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    # 1) Cria .env do zero quando nao existe
+    saved = save_gemini_api_key('  "AIzaTestKey123456789"  ', env_file)
+    assert saved == "AIzaTestKey123456789"
+    assert env_file.exists()
+    assert "GEMINI_API_KEY=AIzaTestKey123456789" in env_file.read_text(encoding="utf-8")
+    assert os.environ.get("GEMINI_API_KEY") == "AIzaTestKey123456789"
+    assert mask_api_key(saved) == "AIza••••6789"
+
+    # 2) Atualiza chave preservando comentarios e outras variaveis
+    env_file.write_text("# Meu comentario\nOUTRA_VAR=abc\nGEMINI_API_KEY=antiga\n", encoding="utf-8")
+    save_gemini_api_key("AIzaNovaChave9876", env_file)
+    content = env_file.read_text(encoding="utf-8")
+    assert "# Meu comentario" in content
+    assert "OUTRA_VAR=abc" in content
+    assert "GEMINI_API_KEY=AIzaNovaChave9876" in content
+    assert "GEMINI_API_KEY=antiga" not in content
+
+    # 3) Limpar chave volta para modo offline sem apagar outras variaveis
+    cleared = save_gemini_api_key("", env_file)
+    assert cleared == ""
+    assert "OUTRA_VAR=abc" in env_file.read_text(encoding="utf-8")
+    assert "GEMINI_API_KEY=" in env_file.read_text(encoding="utf-8")
+    assert "GEMINI_API_KEY" not in os.environ
+
+
+def test_offline_banner_and_settings_dialog_api_key_flow(tmp_path: Path, monkeypatch) -> None:
+    qapp = QApplication.instance() or QApplication([])
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    cfg = load_settings(Path("config/settings.yaml"))
+    cfg["ui"] = {"show_discord_card": False}
+    cfg["obs"] = {"enabled": False, "port": 14799}
+    tmp_cfg = tmp_path / "settings.yaml"
+    tmp_env = tmp_path / ".env"
+
+    app = RaceEngineerApp(
+        cfg,
+        config_path=tmp_cfg,
+        env_path=tmp_env,
+        mode="mock",
+        dry_run_audio=True,
+        enable_voice=False,
+    )
+    # Garante inicio sem chave (modo offline)
+    app.strategist.set_api_key("")
+
+    win = PitWallWindow(app)
+    win.show()
+    qapp.processEvents()
+
+    # 1) Sem chave -> banner de modo offline deve aparecer
+    assert win._offline_ai_banner.isVisible() is True
+
+    # 2) Usuario cola chave na SettingsDialog e salva -> grava no .env, ativa IA e oculta banner
+    dlg = SettingsDialog(app, parent=win, focus_api_key=True)
+    assert dlg.ed_api_key.text() == ""
+    dlg.ed_api_key.setText("AIzaMinhaChaveTeste0047")
+    dlg._on_api_key_edited("AIzaMinhaChaveTeste0047")
+    dlg._save()
+    win._sync_ai_banner()
+    qapp.processEvents()
+
+    assert app.strategist.is_configured is True
+    assert win._offline_ai_banner.isVisible() is False
+    assert "GEMINI_API_KEY=AIzaMinhaChaveTeste0047" in tmp_env.read_text(encoding="utf-8")
+
+    # Seguranca: chave NUNCA pode vazar para settings.yaml!
+    saved_yaml = yaml.safe_load(tmp_cfg.read_text(encoding="utf-8"))
+    assert "AIzaMinhaChaveTeste0047" not in yaml.safe_dump(saved_yaml)
+
+    # 3) Ao reabrir SettingsDialog (ex: gravando video/live), chave real NAO aparece em texto aberto
+    #    e salvar outras configuracoes sem mexer no campo preserva a chave existente
+    dlg2 = SettingsDialog(app, parent=win)
+    assert dlg2.ed_api_key.text() == ""
+    assert "AIza••••0047" in dlg2.ed_api_key.placeholderText()
+    dlg2.chk_radio.setChecked(not dlg2.chk_radio.isChecked())
+    dlg2._save()
+    assert app.strategist.is_configured is True
+    assert app.strategist.get_api_key_masked() == "AIza••••0047"
+
+    # 4) Remover chave nas Configuracoes volta para modo offline e reexibe banner
+    dlg3 = SettingsDialog(app, parent=win)
+    dlg3._clear_api_key()
+    dlg3._save()
+    win._offline_banner_dismissed = False
+    win._sync_ai_banner()
+    qapp.processEvents()
+    assert app.strategist.is_configured is False
+    assert win._offline_ai_banner.isVisible() is True
+
+    win.close()
+    app.stop()
+
+
+def test_bat_launcher_crlf_and_python_download_guidance() -> None:
+    bat_bytes = Path("abrir_engenheiro.bat").read_bytes()
+    assert b"\r\n" in bat_bytes
+    assert b"\n" not in bat_bytes.replace(b"\r\n", b"")
+    text = bat_bytes.decode("utf-8")
+    assert "https://www.python.org/downloads/windows/" in text
+    assert "Add python.exe to PATH" in text

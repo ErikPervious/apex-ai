@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 import yaml
 
 from src.actions.pit_controller import PitController
+from src.ai.env_config import save_gemini_api_key
 from src.ai.strategist import RaceStrategist
 from src.audio.alerts import AlertPriority
 from src.audio.player import AudioPlayer
@@ -40,9 +41,16 @@ class RaceEngineerApp:
         mode: str | None = None,
         dry_run_audio: bool = False,
         enable_voice: bool | None = None,
+        env_path: Path | None = None,
     ) -> None:
         self.settings = settings
         self.config_path = config_path
+        if env_path is not None:
+            self.env_path = env_path
+        elif config_path == Path("config/settings.yaml"):
+            self.env_path = Path(".env")
+        else:
+            self.env_path = config_path.parent / ".env"
 
         tel_cfg = settings.get("telemetry", {})
         alert_cfg = settings.get("alerts", {})
@@ -269,6 +277,11 @@ class RaceEngineerApp:
             "ui": {
                 "show_discord_card": bool((self.settings.get("ui") or {}).get("show_discord_card", True)),
             },
+            "ai": {
+                "configured": self.strategist.is_configured,
+                "model": self.strategist.model,
+                "api_key_masked": self.strategist.get_api_key_masked(),
+            },
         }
 
     def apply_settings_update(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -354,6 +367,18 @@ class RaceEngineerApp:
             ui_cfg = self.settings.setdefault("ui", {})
             if "show_discord_card" in ui_patch:
                 ui_cfg["show_discord_card"] = bool(ui_patch["show_discord_card"])
+
+        ai_patch = patch.get("ai")
+        if isinstance(ai_patch, dict) and "api_key" in ai_patch:
+            clean_key = save_gemini_api_key(str(ai_patch.get("api_key") or ""), self.env_path)
+            ai_active = self.strategist.set_api_key(clean_key)
+            if not patch.get("_silent"):
+                if ai_active:
+                    self._add_feed("pit", "IA GEMINI", "Chave API Gemini salva no .env — engenheiro IA ativado!")
+                    self.add_race_control_event("IA GEMINI ATIVADA")
+                else:
+                    self._add_feed("pit", "IA GEMINI", "Chave API removida — operando em modo offline (comandos locais ativos).")
+                    self.add_race_control_event("IA EM MODO OFFLINE")
 
         try:
             with self.config_path.open("w", encoding="utf-8") as fh:

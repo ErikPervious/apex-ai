@@ -70,7 +70,20 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
 └── requirements.txt
 ```
 
-## Instalação (Windows 10/11)
+## Instalação Rápida (Windows 10/11 — Sem precisar saber programar)
+
+Você **não precisa usar terminal** nem criar arquivos `.env` manualmente:
+
+1. **Baixe o Apex AI:** clique no botão verde **Code → Download ZIP** aqui no GitHub e extraia a pasta em qualquer lugar do seu PC (ex: `C:\ApexAI`).
+2. **Dê 2 cliques em `abrir_engenheiro.bat`** (ou `abrir_engenheiro_mock.bat` para testar sem abrir o iRacing):
+   * Se o seu Windows ainda não tiver **Python 3.11+**, o próprio atalho avisa e pergunta se deseja abrir o site oficial do Python (`python.org/downloads/windows/`). **Na primeira tela do instalador do Python, marque a caixinha `[x] Add python.exe to PATH`** e clique em *Install Now*.
+   * Na primeira vez que abrir, o `.bat` cria o ambiente e baixa tudo automaticamente (leva 1–2 minutos; nas próximas vezes abre na hora).
+3. **Ative a IA Gemini (opcional — gratuito):**
+   * Sem chave de API, o app já abre normalmente em **Modo Offline** (comandos de box por voz/clique, overlays transparentes, telemetria 60 Hz e alertas automáticos funcionam 100%).
+   * Para ativar o engenheiro IA que responde qualquer pergunta estratégica, clique no botão **Configurar Chave API** na barra amarela no topo do app (ou em **Config → Inteligência Artificial**), clique em **Abrir Google AI Studio (Criar chave grátis)**, cole a chave e clique em **Salvar e Aplicar**. O aplicativo grava no `.env` e ativa a IA na hora sem precisar reiniciar!
+
+<details>
+<summary><b>Instalação manual via PowerShell (para desenvolvedores)</b></summary>
 
 1. Crie e ative um ambiente virtual Python 3.11+:
    ```powershell
@@ -78,10 +91,12 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
    .\.venv\Scripts\activate
    pip install -r requirements.txt
    ```
-2. Copie `.env.example` para `.env` e adicione sua chave do Google AI Studio (opcional — sem chave o app opera com roteador local e fallback determinístico):
+2. Copie `.env.example` para `.env` e adicione `GEMINI_API_KEY=...` (ou configure direto na janela de Configurações do app):
    ```powershell
    copy .env.example .env
    ```
+
+</details>
 
 ## Como Usar
 

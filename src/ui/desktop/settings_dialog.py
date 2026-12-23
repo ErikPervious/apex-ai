@@ -3,13 +3,15 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -21,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.ai.env_config import GEMINI_STUDIO_URL
 from src.audio.player import AudioPlayer
 from src.audio.voice_listener import WakeWordVoiceListener
 from src.input.ptt import capture_next_ptt_binding, format_ptt_binding
@@ -58,11 +61,19 @@ class SettingsDialog(QDialog):
     _ptt_captured = Signal(object)
     _ptt_progress = Signal(str)
 
-    def __init__(self, app: RaceEngineerApp, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        app: RaceEngineerApp,
+        parent: QWidget | None = None,
+        *,
+        focus_api_key: bool = False,
+    ) -> None:
         super().__init__(parent)
         self.app = app
         self._ptt_binding: str | None = None
         self._capturing_ptt = False
+        self._api_key_dirty = False
+        self._api_key_cleared = False
         self._ptt_captured.connect(self._on_ptt_captured)
         self._ptt_progress.connect(self._on_ptt_progress)
         self.setWindowTitle("Configurações — Apex AI")
@@ -100,6 +111,73 @@ class SettingsDialog(QDialog):
         lay = QVBoxLayout(body)
         lay.setContentsMargins(0, 0, 8, 0)
         lay.setSpacing(10)
+
+        lay.addWidget(self._sec("INTELIGÊNCIA ARTIFICIAL (GEMINI API — OPCIONAL)"))
+        ai_cfg = cfg.get("ai") or {}
+        ai_configured = bool(ai_cfg.get("configured", False))
+        ai_masked = str(ai_cfg.get("api_key_masked") or "")
+
+        ai_box = QFrame()
+        ai_box.setStyleSheet(
+            "QFrame { background: #141b24; border: 1px solid #263242; border-radius: 8px; }"
+        )
+        ai_lay = QVBoxLayout(ai_box)
+        ai_lay.setContentsMargins(12, 10, 12, 10)
+        ai_lay.setSpacing(8)
+
+        self.lbl_ai_status = QLabel()
+        self.lbl_ai_status.setWordWrap(True)
+        self.lbl_ai_status.setStyleSheet("border: none; background: transparent;")
+        ai_lay.addWidget(self.lbl_ai_status)
+
+        api_row = QHBoxLayout()
+        api_row.setSpacing(6)
+        self.ed_api_key = QLineEdit()
+        self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_api_key.setPlaceholderText(
+            f"Chave já configurada ({ai_masked}) — cole uma nova aqui para substituir"
+            if ai_configured
+            else "Cole sua chave do Google AI Studio aqui (ex: AIza...)"
+        )
+        self.ed_api_key.textEdited.connect(self._on_api_key_edited)
+        api_row.addWidget(self.ed_api_key, 1)
+
+        self.btn_api_toggle = QPushButton("Mostrar")
+        self.btn_api_toggle.setFixedWidth(78)
+        self.btn_api_toggle.clicked.connect(self._toggle_api_key_visibility)
+        api_row.addWidget(self.btn_api_toggle)
+
+        self.btn_api_paste = QPushButton("Colar")
+        self.btn_api_paste.setFixedWidth(68)
+        self.btn_api_paste.clicked.connect(self._paste_api_key)
+        api_row.addWidget(self.btn_api_paste)
+
+        self.btn_api_clear = QPushButton("Remover")
+        self.btn_api_clear.setFixedWidth(84)
+        self.btn_api_clear.setEnabled(ai_configured)
+        self.btn_api_clear.clicked.connect(self._clear_api_key)
+        api_row.addWidget(self.btn_api_clear)
+        ai_lay.addLayout(api_row)
+
+        ai_actions = QHBoxLayout()
+        ai_actions.setSpacing(10)
+        self.btn_open_studio = QPushButton("Abrir Google AI Studio (Criar chave grátis)")
+        self.btn_open_studio.setStyleSheet(
+            "background: #17364d; color: #7dd3fc; border: 1px solid #2b6a94; "
+            "border-radius: 6px; padding: 6px 12px; font-size: 11px; font-weight: 700;"
+        )
+        self.btn_open_studio.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GEMINI_STUDIO_URL)))
+        ai_actions.addWidget(self.btn_open_studio)
+
+        lbl_ai_hint = QLabel(
+            "1. Crie/copie sua chave no site → 2. Clique em Colar → 3. Salvar e Aplicar (grava no .env sozinho)."
+        )
+        lbl_ai_hint.setWordWrap(True)
+        lbl_ai_hint.setStyleSheet("color: #8fa0b5; font-size: 10.5px; border: none; background: transparent;")
+        ai_actions.addWidget(lbl_ai_hint, 1)
+        ai_lay.addLayout(ai_actions)
+        lay.addWidget(ai_box)
+        self._update_ai_status_label(ai_configured, ai_masked)
 
         lay.addWidget(self._sec("VOZ & PUSH-TO-TALK (VOLANTE OU TECLADO)"))
         self.chk_voice = QCheckBox("Ativar reconhecimento de voz no microfone")
@@ -290,6 +368,9 @@ class SettingsDialog(QDialog):
         btns.addWidget(btn_save)
         root.addLayout(btns)
 
+        if focus_api_key:
+            self.ed_api_key.setFocus()
+
     @staticmethod
     def _sec(text: str) -> QLabel:
         lbl = QLabel(text)
@@ -365,9 +446,74 @@ class SettingsDialog(QDialog):
         btn.setText("Copiado!")
         QTimer.singleShot(1400, lambda: btn.setText("Copiar"))
 
+    def _update_ai_status_label(self, configured: bool, masked: str = "", pending_note: str = "") -> None:
+        if pending_note:
+            self.lbl_ai_status.setText(pending_note)
+            self.lbl_ai_status.setStyleSheet(
+                "color: #56c8ff; font-size: 11.5px; font-weight: 700; border: none; background: transparent;"
+            )
+            return
+        if configured:
+            suffix = f" ({masked})" if masked else ""
+            self.lbl_ai_status.setText(
+                f"● IA Gemini ATIVA{suffix} — engenheiro pronto para responder qualquer pergunta estratégica."
+            )
+            self.lbl_ai_status.setStyleSheet(
+                "color: #2fd675; font-size: 11.5px; font-weight: 700; border: none; background: transparent;"
+            )
+        else:
+            self.lbl_ai_status.setText(
+                "○ Modo Offline (sem chave API) — box, overlays e alertas funcionam normalmente; "
+                "cole uma chave gratuita do Google AI Studio para ativar a IA."
+            )
+            self.lbl_ai_status.setStyleSheet(
+                "color: #f5b82e; font-size: 11.5px; font-weight: 700; border: none; background: transparent;"
+            )
+
+    def _on_api_key_edited(self, text: str) -> None:
+        self._api_key_dirty = True
+        self._api_key_cleared = not bool(text.strip())
+        self.btn_api_clear.setEnabled(bool(text.strip()) or self.app.strategist.is_configured)
+        if text.strip():
+            self._update_ai_status_label(
+                True,
+                pending_note="● Nova chave digitada — clique em 'Salvar e Aplicar' para gravar no .env e ativar a IA.",
+            )
+        else:
+            self._update_ai_status_label(
+                False,
+                pending_note="○ Campo vazio — clique em 'Salvar e Aplicar' para operar em modo offline.",
+            )
+
+    def _toggle_api_key_visibility(self) -> None:
+        if self.ed_api_key.echoMode() == QLineEdit.EchoMode.Password:
+            self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Normal)
+            self.btn_api_toggle.setText("Ocultar")
+        else:
+            self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+            self.btn_api_toggle.setText("Mostrar")
+
+    def _paste_api_key(self) -> None:
+        cb = QApplication.clipboard()
+        pasted = cb.text().strip() if cb is not None else ""
+        if not pasted:
+            return
+        self.ed_api_key.setText(pasted)
+        self._on_api_key_edited(pasted)
+
+    def _clear_api_key(self) -> None:
+        self.ed_api_key.clear()
+        self._api_key_dirty = True
+        self._api_key_cleared = True
+        self.btn_api_clear.setEnabled(False)
+        self._update_ai_status_label(
+            False,
+            pending_note="○ Chave será removida ao salvar — o Apex AI passará a operar em modo offline.",
+        )
+
     def _save(self) -> None:
         wake_words = [w.strip() for w in self.ed_wake.text().split(",") if w.strip()]
-        patch = {
+        patch: dict[str, object] = {
             "voice": {
                 "enabled": self.chk_voice.isChecked(),
                 "mode": self.cb_voice_mode.currentData(),
@@ -393,5 +539,8 @@ class SettingsDialog(QDialog):
                 "port": int(self.sp_obs_port.value()),
             },
         }
+        if self._api_key_dirty:
+            new_key = "" if self._api_key_cleared else self.ed_api_key.text().strip()
+            patch["ai"] = {"api_key": new_key}
         self.app.apply_settings_update(patch)
         self.accept()

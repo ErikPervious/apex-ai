@@ -140,6 +140,11 @@ class PitWallWindow(QMainWindow):
         self._topbar = self._build_topbar()
         self._main_lay.addWidget(self._topbar)
 
+        self._offline_banner_dismissed = False
+        self._offline_ai_banner = self._build_offline_ai_banner()
+        self._main_lay.addWidget(self._offline_ai_banner)
+        self._sync_ai_banner()
+
         self._cols = QHBoxLayout()
         self._cols.setSpacing(10)
         self._cols.addWidget(self._build_left_column(), 23)
@@ -241,6 +246,56 @@ class PitWallWindow(QMainWindow):
 
         lay.addLayout(right_box, 32)
         return bar
+
+    def _build_offline_ai_banner(self) -> QFrame:
+        banner = QFrame()
+        banner.setObjectName("offlineAiBanner")
+        banner.setStyleSheet(
+            "QFrame#offlineAiBanner { "
+            "background-color: #241b0d; border: 1px solid #d97706; border-radius: 7px; }"
+        )
+        lay = QHBoxLayout(banner)
+        lay.setContentsMargins(14, 6, 10, 6)
+        lay.setSpacing(10)
+
+        lbl = QLabel(
+            "MODO OFFLINE (SEM IA GEMINI)  ·  Comandos de box, overlays e alertas funcionam normalmente. "
+            "Cole sua chave gratuita do Google AI Studio nas Configurações para ativar o engenheiro IA."
+        )
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet("color: #fde68a; font-size: 11.5px; font-weight: 700; border: none; background: transparent;")
+        lay.addWidget(lbl, 1)
+
+        self._btn_setup_api = QPushButton("Configurar Chave API")
+        self._btn_setup_api.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_setup_api.setStyleSheet(
+            "QPushButton { background: #d97706; color: #0e1217; border: none; border-radius: 5px; "
+            "padding: 5px 12px; font-size: 11px; font-weight: 800; }"
+            "QPushButton:hover { background: #f59e0b; }"
+        )
+        self._btn_setup_api.clicked.connect(lambda: self._open_settings(focus_api_key=True))
+        lay.addWidget(self._btn_setup_api)
+
+        self._btn_dismiss_offline = QPushButton("✕")
+        self._btn_dismiss_offline.setToolTip("Ocultar aviso nesta sessão")
+        self._btn_dismiss_offline.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_dismiss_offline.setFixedWidth(28)
+        self._btn_dismiss_offline.setStyleSheet(
+            "QPushButton { background: transparent; color: #fcd34d; border: 1px solid #92400e; "
+            "border-radius: 5px; padding: 4px; font-size: 11px; font-weight: 800; }"
+            "QPushButton:hover { background: #3b2a12; }"
+        )
+        self._btn_dismiss_offline.clicked.connect(self._dismiss_offline_ai_banner)
+        lay.addWidget(self._btn_dismiss_offline)
+        return banner
+
+    def _dismiss_offline_ai_banner(self) -> None:
+        self._offline_banner_dismissed = True
+        self._offline_ai_banner.setVisible(False)
+
+    def _sync_ai_banner(self) -> None:
+        should_show = (not self.app.strategist.is_configured) and (not self._offline_banner_dismissed)
+        self._offline_ai_banner.setVisible(should_show)
 
     def _build_left_column(self) -> QWidget:
         col = QWidget()
@@ -859,9 +914,13 @@ class PitWallWindow(QMainWindow):
             self.app.voice.start()
         self.app._sync_ptt_running()
 
-    def _open_settings(self) -> None:
-        dlg = SettingsDialog(self.app, parent=self)
+    def _open_settings(self, _checked: bool = False, *, focus_api_key: bool = False) -> None:
+        was_configured = self.app.strategist.is_configured
+        dlg = SettingsDialog(self.app, parent=self, focus_api_key=focus_api_key)
         dlg.exec()
+        if was_configured and not self.app.strategist.is_configured:
+            self._offline_banner_dismissed = False
+        self._sync_ai_banner()
 
     def _on_input_submit(self) -> None:
         txt = self._ed_cmd.text().strip()

@@ -39,56 +39,43 @@ if not exist "requirements.txt" goto missing_project
 if exist ".venv\Scripts\python.exe" goto check_python_ver
 
 echo.
-echo [AVISO] Ambiente virtual (.venv) nao encontrado nesta pasta.
+echo [INFO] Primeira execucao detectada: preparando ambiente do Apex AI...
 set "SYS_PY="
-where python >nul 2>&1
-if not errorlevel 1 set "SYS_PY=python"
-if not defined SYS_PY (
-    where py >nul 2>&1
-    if not errorlevel 1 set "SYS_PY=py -3"
-)
+where py >nul 2>&1
+if errorlevel 1 goto try_sys_python
+py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+if not errorlevel 1 set "SYS_PY=py -3"
+if defined SYS_PY goto found_sys_python
 
-if not defined SYS_PY (
-    echo.
-    echo [ERRO] Python 3.11+ nao encontrado no PATH do Windows.
-    echo        1. Baixe em: https://www.python.org/downloads/
-    echo        2. Na instalacao, marque a opcao "Add Python to PATH".
-    echo        3. Depois abra este arquivo novamente.
-    echo.
-    if "%CHECK_ONLY%"=="0" pause
-    exit /b 1
-)
+:try_sys_python
+where python >nul 2>&1
+if errorlevel 1 goto missing_python
+python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+if not errorlevel 1 set "SYS_PY=python"
+
+:found_sys_python
+if not defined SYS_PY goto missing_python
 
 if "%CHECK_ONLY%"=="1" (
     echo [ERRO] Ambiente virtual .venv ausente. Execute: %SYS_PY% -m venv .venv
     exit /b 1
 )
 
-echo.
-choice /c SN /m "Deseja criar a .venv e instalar as dependencias automaticamente agora"
-if errorlevel 2 (
-    echo.
-    echo Para configurar manualmente, execute no PowerShell:
-    echo   %SYS_PY% -m venv .venv
-    echo   .\.venv\Scripts\pip.exe install -r requirements.txt
-    echo.
-    pause
-    exit /b 1
-)
-
-echo.
-echo [INFO] Criando ambiente virtual .venv...
+echo [1/2] Criando ambiente isolado (.venv)...
 %SYS_PY% -m venv .venv
 if errorlevel 1 (
+    echo.
     echo [ERRO] Falha ao criar o ambiente virtual .venv.
+    echo        Tente reinstalar o Python 3.11+ em https://www.python.org/downloads/windows/
     pause
     exit /b 1
 )
-echo [INFO] Instalando dependencias de requirements.txt...
+echo [2/2] Baixando e instalando componentes do Apex AI (isso so acontece na 1a vez)...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 (
-    echo [ERRO] Falha ao instalar dependencias. Verifique sua conexao com a internet.
+    echo.
+    echo [ERRO] Falha ao instalar dependencias. Verifique sua conexao com a internet e tente novamente.
     pause
     exit /b 1
 )
@@ -98,27 +85,15 @@ if errorlevel 1 (
 ".venv\Scripts\python.exe" -m src.preflight
 set "PREFLIGHT_RC=%errorlevel%"
 if "%PREFLIGHT_RC%"=="0" goto check_env
-if "%PREFLIGHT_RC%"=="1" (
-    echo        Recrie a pasta .venv usando Python 3.11 ou superior.
-    echo.
-    if "%CHECK_ONLY%"=="0" pause
-    exit /b 1
-)
+if "%PREFLIGHT_RC%"=="1" goto wrong_python_ver
 
 echo.
 if "%CHECK_ONLY%"=="1" exit /b 1
 
-choice /c SN /m "Deseja instalar as dependencias faltantes agora"
-if errorlevel 2 (
-    echo.
-    echo Execute manualmente: .\.venv\Scripts\pip.exe install -r requirements.txt
-    echo.
-    pause
-    exit /b 1
-)
+echo [INFO] Instalando dependencias que estao faltando...
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 (
-    echo [ERRO] Falha ao instalar dependencias.
+    echo [ERRO] Falha ao instalar dependencias. Verifique sua internet e tente novamente.
     pause
     exit /b 1
 )
@@ -131,8 +106,9 @@ if errorlevel 1 (
 
 :check_env
 if not exist ".env" (
-    echo [AVISO] Arquivo .env nao encontrado. O Apex AI funcionara em modo local sem Gemini.
-    echo         Para ativar o estrategista Gemini, copie .env.example para .env e adicione sua chave.
+    echo [INFO] Nenhuma chave Gemini configurada ainda.
+    echo        O app abrira normalmente em modo offline — voce pode colar sua chave
+    echo        gratuita direto em Configuracoes ^> Inteligencia Artificial dentro do app!
 )
 
 echo [OK] Tudo pronto.
@@ -150,10 +126,49 @@ if not "%EXIT_CODE%"=="0" (
 )
 exit /b %EXIT_CODE%
 
+:missing_python
+echo.
+echo ============================================================
+echo   PYTHON 3.11+ NAO ENCONTRADO NO SEU COMPUTADOR
+echo ============================================================
+echo.
+echo   Para rodar o Apex AI voce so precisa instalar o Python (gratis):
+echo     1. Baixe o instalador oficial do Python 3.11 ou superior
+echo     2. IMPORTANTE: na primeira tela do instalador, MARQUE a caixinha
+echo        [x] "Add python.exe to PATH" la embaixo!
+echo     3. Clique em "Install Now" e aguarde finalizar.
+echo     4. Depois de instalar, abra este arquivo novamente com 2 cliques.
+echo.
+echo   Site oficial: https://www.python.org/downloads/windows/
+echo.
+if "%CHECK_ONLY%"=="1" exit /b 1
+choice /c SN /m "Deseja abrir o site oficial do Python no navegador agora"
+if not errorlevel 2 (
+    start "" "https://www.python.org/downloads/windows/"
+)
+echo.
+pause
+exit /b 1
+
+:wrong_python_ver
+echo.
+echo [ERRO] A pasta .venv foi criada com uma versao antiga do Python (menor que 3.11).
+echo        1. Instale o Python 3.11 ou superior (marcando "Add python.exe to PATH").
+echo        2. Apague a pasta ".venv" desta pasta e abra este arquivo novamente.
+echo.
+if "%CHECK_ONLY%"=="1" exit /b 1
+choice /c SN /m "Deseja abrir o site oficial do Python para baixar a versao mais recente"
+if not errorlevel 2 (
+    start "" "https://www.python.org/downloads/windows/"
+)
+pause
+exit /b 1
+
 :missing_project
 echo.
 echo [ERRO] Arquivos do projeto nao encontrados nesta pasta (%~dp0).
-echo        Mantenha este arquivo .bat na pasta raiz do repositorio Apex AI.
+echo        Extraia todos os arquivos do ZIP antes de abrir e mantenha este .bat
+echo        na pasta principal do Apex AI.
 echo.
 if "%CHECK_ONLY%"=="0" pause
 exit /b 1

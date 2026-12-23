@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 
 from src.actions.command_router import CommandRouter
 from src.actions.pit_controller import PitController
+from src.ai.env_config import is_valid_api_key, mask_api_key, normalize_api_key
 from src.audio.alerts import AlertPriority
 from src.audio.player import AudioPlayer
 from src.rules.engine import RulesEngine
@@ -94,7 +95,8 @@ class RaceStrategist:
         history_ttl_sec: float = 300.0,
     ) -> None:
         load_dotenv()
-        self._api_key = (api_key or os.getenv("GEMINI_API_KEY") or "").strip()
+        raw_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY")
+        self._api_key = normalize_api_key(raw_key)
         self.model = model
         self._audio = audio_player
         self._pit = pit_controller
@@ -152,11 +154,16 @@ class RaceStrategist:
 
     @property
     def is_configured(self) -> bool:
-        return bool(
-            genai is not None
-            and self._api_key
-            and self._api_key != "sua_chave_aqui"
-        )
+        return bool(genai is not None and is_valid_api_key(self._api_key))
+
+    def set_api_key(self, api_key: str | None) -> bool:
+        """Atualiza a chave Gemini ao vivo sem reiniciar o aplicativo."""
+        self._api_key = normalize_api_key(api_key)
+        self._client = None
+        return self.is_configured
+
+    def get_api_key_masked(self) -> str:
+        return mask_api_key(self._api_key)
 
     def _get_client(self):
         if genai is None or types is None:

@@ -1,0 +1,179 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+
+@font-face { font-family: 'Google Sans'; src: url('http://obs:4747/assets/fonts/GoogleSans-400.ttf') format('truetype'); font-weight: 400; }
+@font-face { font-family: 'Google Sans'; src: url('http://obs:4747/assets/fonts/GoogleSans-500.ttf') format('truetype'); font-weight: 500; }
+@font-face { font-family: 'Google Sans'; src: url('http://obs:4747/assets/fonts/GoogleSans-600.ttf') format('truetype'); font-weight: 600; }
+@font-face { font-family: 'Google Sans'; src: url('http://obs:4747/assets/fonts/GoogleSans-700.ttf') format('truetype'); font-weight: 700; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: transparent !important;
+  font-family: 'Google Sans', 'Segoe UI', sans-serif;
+  color: #f8fafc;
+  -webkit-font-smoothing: antialiased;
+}
+.hidden { opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }
+.visible { opacity: 1; transition: opacity 0.14s ease; }
+
+canvas { width:100%; height:100%; display:block; }
+</style></head><body><canvas id="c"></canvas><script>
+
+const API_BASE = 'http://obs:4747';
+const ASSET_BASE = 'http://obs:4747/assets';
+const LIC_PALETTE = {
+  P: ['#1b1c20','#b8bcc6','#ffffff'],
+  A: ['#0a3c8c','#2d84ff','#93c8ff'],
+  B: ['#175c1f','#38c242','#9ff5a1'],
+  C: ['#665008','#e0b516','#ffe36e'],
+  D: ['#7d340a','#eb6d1e','#ffb885'],
+  R: ['#6e1111','#e03131','#ff9e9e'],
+};
+const TIRE_MAP = {
+  S: ['#ef4444','S'], M: ['#facc15','M'], H: ['#f3f4f6','H'], W: ['#38bdf8','W'], D: ['#ef4444','S']
+};
+function flagSvg(cc) {
+  const c = (cc || 'IR').toUpperCase();
+  if (c === 'BR') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#009c3b"/><polygon points="12,2 21,8 12,14 3,8" fill="#ffdf00"/><circle cx="12" cy="8" r="3.8" fill="#002776"/><line x1="8.8" y1="7.7" x2="15.2" y2="8.5" stroke="#fff" stroke-width="1"/></svg>`;
+  if (c === 'US') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><g fill="#b22234"><rect y="0" width="24" height="2.3"/><rect y="4.6" width="24" height="2.3"/><rect y="9.2" width="24" height="2.3"/><rect y="13.8" width="24" height="2.3"/></g><rect width="10.5" height="9" fill="#0a3161"/></svg>`;
+  if (c === 'DE') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#111"/><rect y="5.3" width="24" height="5.4" fill="#d00"/><rect y="10.7" width="24" height="5.3" fill="#ffce00"/></svg>`;
+  if (c === 'ES') return `<svg viewBox="0 0 24 16"><rect width="24" height="4" fill="#aa151b"/><rect y="4" width="24" height="8" fill="#f1bf00"/><rect y="12" width="24" height="4" fill="#aa151b"/></svg>`;
+  if (c === 'CA') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect width="6.5" height="16" fill="#d80621"/><rect x="17.5" width="6.5" height="16" fill="#d80621"/><circle cx="12" cy="8" r="3.2" fill="#d80621"/></svg>`;
+  if (c === 'GB') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#012169"/><path d="M0,0 L24,16 M24,0 L0,16" stroke="#fff" stroke-width="3"/><path d="M0,0 L24,16 M24,0 L0,16" stroke="#c8102e" stroke-width="1.3"/><path d="M12,0 V16 M0,8 H24" stroke="#fff" stroke-width="4.5"/><path d="M12,0 V16 M0,8 H24" stroke="#c8102e" stroke-width="2.5"/></svg>`;
+  if (c === 'IT') return `<svg viewBox="0 0 24 16"><rect width="8" height="16" fill="#009246"/><rect x="8" width="8" height="16" fill="#fff"/><rect x="16" width="8" height="16" fill="#ce2b37"/></svg>`;
+  if (c === 'FR') return `<svg viewBox="0 0 24 16"><rect width="8" height="16" fill="#002395"/><rect x="8" width="8" height="16" fill="#fff"/><rect x="16" width="8" height="16" fill="#ed2939"/></svg>`;
+  if (c === 'JP') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><circle cx="12" cy="8" r="4.5" fill="#bc002d"/></svg>`;
+  if (c === 'AR') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#74acdf"/><rect y="5.3" width="24" height="5.4" fill="#fff"/><rect y="10.7" width="24" height="5.3" fill="#74acdf"/><circle cx="12" cy="8" r="1.8" fill="#f6b40e"/></svg>`;
+  if (c === 'PT') return `<svg viewBox="0 0 24 16"><rect width="9.5" height="16" fill="#006600"/><rect x="9.5" width="14.5" height="16" fill="#ff0000"/><circle cx="9.5" cy="8" r="2.8" fill="#ff0"/></svg>`;
+  if (c === 'NL') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#ae1c28"/><rect y="5.3" width="24" height="5.4" fill="#fff"/><rect y="10.7" width="24" height="5.3" fill="#21468b"/></svg>`;
+  if (c === 'AU' || c === 'NZ') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#00247d"/><rect width="10" height="8" fill="#012169"/><path d="M5,0 V8 M0,4 H10" stroke="#fff" stroke-width="2"/><path d="M5,0 V8 M0,4 H10" stroke="#c8102e" stroke-width="1"/></svg>`;
+  return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#1e293b"/><text x="12" y="11" fill="#cbd5e1" font-size="8" font-weight="700" text-anchor="middle">${c.slice(0,2)}</text></svg>`;
+}
+function licPillHtml(r) {
+  const [bg, brd, fg] = LIC_PALETTE[r.lic_letter] || LIC_PALETTE.R;
+  let dTxt = '', dCol = fg;
+  if (r.ir_delta !== null && r.ir_delta !== undefined) {
+    dTxt = r.ir_delta >= 0 ? `+${r.ir_delta}` : `${r.ir_delta}`;
+    dCol = r.ir_delta > 0 ? '#86efac' : (r.ir_delta < 0 ? '#fca5a5' : fg);
+  }
+  return `<div class="pill" style="background:${bg};border-color:${brd};color:${fg}"><span>${r.lic_str}</span><span>${r.ir_k}</span><span style="color:${dCol}">${dTxt}</span></div>`;
+}
+function tireBadgeHtml(tire) {
+  const [col, ch] = TIRE_MAP[tire] || TIRE_MAP.S;
+  return `<span class="tire" style="border-color:${col};color:${col}">${ch}</span>`;
+}
+function logoHtml(r) {
+  return r.logo ? `<img class="logo" src="${ASSET_BASE}/car_logos/${r.logo}" alt=""/>` : `<span class="logo"></span>`;
+}
+const PREVIEW = new URLSearchParams(location.search).get('preview') === '1';
+const STATE_URL = `${API_BASE}/api/state${PREVIEW ? '?preview=1' : ''}`;
+
+async function fetchState(timeoutMs) {
+  const ac = new AbortController();
+  const tid = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const resp = await fetch(STATE_URL, {cache: 'no-store', signal: ac.signal});
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch (_e) {
+    return null;
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
+function startLoop(onState, onDisconnect, liveMs, retryMs = 350) {
+  let alive = false;
+  async function step() {
+    const st = await fetchState(alive ? 450 : 500);
+    if (st) {
+      alive = true;
+      onState(st);
+      setTimeout(step, liveMs);
+    } else {
+      alive = false;
+      onDisconnect();
+      setTimeout(step, retryMs);
+    }
+  }
+  step();
+}
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+function drawCar(cx, cy, cw, ch, cTop, cBot, brd, isPlayer) {
+  const x = cx - cw/2, y = cy - ch/2, r = cw * 0.28;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.beginPath(); ctx.roundRect(x, y+1.8, cw, ch, r); ctx.fill();
+  const g = ctx.createLinearGradient(x, y, x+cw, y+ch);
+  g.addColorStop(0, cTop); g.addColorStop(1, cBot);
+  ctx.fillStyle = g; ctx.strokeStyle = brd; ctx.lineWidth = isPlayer ? 2.2 : 1.9;
+  ctx.beginPath(); ctx.roundRect(x, y, cw, ch, r); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = isPlayer ? 'rgba(224,242,254,0.58)' : 'rgba(12,22,36,0.52)';
+  ctx.beginPath(); ctx.roundRect(cx-cw*0.32, cy-ch*0.26, cw*0.64, ch*0.22, cw*0.10); ctx.fill();
+  ctx.restore();
+}
+function drawCone(cx, cy, inner, reach, hh, side, danger) {
+  const s = side === 'left' ? -1 : 1;
+  const bx = cx + s*inner, mx = bx + s*reach*0.56, tx = bx + s*reach;
+  const g = ctx.createLinearGradient(bx, cy, tx, cy);
+  if (danger) {
+    g.addColorStop(0, 'rgba(239,68,68,0.68)'); g.addColorStop(0.55, 'rgba(244,63,94,0.46)'); g.addColorStop(1, 'rgba(239,68,68,0.06)');
+  } else {
+    g.addColorStop(0, 'rgba(245,158,11,0.60)'); g.addColorStop(0.55, 'rgba(239,68,68,0.34)'); g.addColorStop(1, 'rgba(245,158,11,0.05)');
+  }
+  ctx.fillStyle = g; ctx.beginPath();
+  ctx.moveTo(bx, cy-hh*0.28); ctx.lineTo(mx, cy-hh); ctx.lineTo(tx, cy); ctx.lineTo(mx, cy+hh); ctx.lineTo(bx, cy+hh*0.28);
+  ctx.closePath(); ctx.fill();
+}
+function renderState(st) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 260, h = cv.clientHeight || 260;
+  const rw = Math.round(w * dpr), rh = Math.round(h * dpr);
+  if (cv.width !== rw || cv.height !== rh) { cv.width = rw; cv.height = rh; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const lr = st.car_left_right || 0;
+  let wl = [2,4,5].includes(lr), wr = [3,4,6].includes(lr);
+  let dl = [4,5].includes(lr), dr = [4,6].includes(lr);
+  const blips = [];
+  if (PREVIEW && (!st.connected || !st.is_on_track)) {
+    wl = true; wr = true; dl = true; dr = false;
+    blips.push({side:'left', lane:1, gap:0.06, sev:'danger'});
+    blips.push({side:'right', lane:1, gap:0.14, sev:'near'});
+  } else {
+    if (!st.connected || !st.is_on_track) return;
+    if (lr === 2) blips.push({side:'left', lane:1, gap:0, sev:'danger'});
+    else if (lr === 3) blips.push({side:'right', lane:1, gap:0, sev:'danger'});
+    else if (lr === 4) { blips.push({side:'left', lane:1, gap:0, sev:'danger'}); blips.push({side:'right', lane:1, gap:0, sev:'danger'}); }
+    else if (lr === 5) { blips.push({side:'left', lane:1, gap:0, sev:'danger'}); blips.push({side:'left', lane:2, gap:-0.06, sev:'danger'}); }
+    else if (lr === 6) { blips.push({side:'right', lane:1, gap:0, sev:'danger'}); blips.push({side:'right', lane:2, gap:-0.06, sev:'danger'}); }
+    const near = (st.relative||[]).filter(r => !r.is_player && !r.in_pit && !r.towing && r.gap_player !== null && Math.abs(r.gap_player) <= 1.2)
+      .sort((a,b) => Math.abs(a.gap_player) - Math.abs(b.gap_player));
+    let skip = lr === 2 || lr === 3 ? 1 : ([4,5,6].includes(lr) ? 2 : 0);
+    near.slice(0,4).forEach((r, idx) => {
+      const g = r.gap_player, ag = Math.abs(g);
+      if (skip > 0 && ag < 0.35) { skip--; return; }
+      const sev = ag < 0.2 ? 'danger' : (ag <= 0.5 ? 'near' : 'far');
+      let side = ag < 0.22 || ag >= 0.45 ? 'center' : ((wl && !wr) ? 'right' : ((wr && !wl) ? 'left' : (idx%2===0 ? 'left' : 'right')));
+      blips.push({side, lane:1, gap:g, sev});
+    });
+  }
+  if (!blips.length && !wl && !wr) return;
+  ctx.globalAlpha = 0.85;
+  const cx = w/2, cy = h/2, sc = Math.min(w, h)/260, cw = 34*sc, ch = 66*sc;
+  if (wl) drawCone(cx, cy, cw*0.56, 88*sc, 92*sc, 'left', dl);
+  if (wr) drawCone(cx, cy, cw*0.56, 88*sc, 92*sc, 'right', dr);
+  blips.forEach(b => {
+    let by = cy - Math.max(-1, Math.min(1, b.gap/1.2)) * (h*0.34);
+    let bx = cx;
+    if (b.side === 'left') bx = cx - (cw*1.18 + (b.lane-1)*cw*1.12);
+    else if (b.side === 'right') bx = cx + (cw*1.18 + (b.lane-1)*cw*1.12);
+    else if (Math.abs(by-cy) < ch*1.05) by = b.gap >= 0 ? cy - ch*1.12 : cy + ch*1.12;
+    const cols = b.sev==='danger' ? ['#f87171','#dc2626','#450a0a'] : (b.sev==='near' ? ['#fbbf24','#d97706','#451a03'] : ['#ffffff','#cbd5e1','#1e293b']);
+    drawCar(bx, by, cw*0.96, ch*0.96, cols[0], cols[1], cols[2], false);
+  });
+  drawCar(cx, cy, cw, ch, '#38bdf8', '#0284c7', '#082f49', true);
+}
+startLoop(renderState, () => ctx.clearRect(0, 0, cv.width, cv.height), 33);
+</script></body></html>

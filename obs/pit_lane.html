@@ -1,0 +1,150 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+
+@font-face { font-family: 'Google Sans'; src: url('http://obs:4747/assets/fonts/GoogleSans-400.ttf') format('truetype'); font-weight: 400; }
+@font-face { font-family: 'Google Sans'; src: url('http://obs:4747/assets/fonts/GoogleSans-500.ttf') format('truetype'); font-weight: 500; }
+@font-face { font-family: 'Google Sans'; src: url('http://obs:4747/assets/fonts/GoogleSans-600.ttf') format('truetype'); font-weight: 600; }
+@font-face { font-family: 'Google Sans'; src: url('http://obs:4747/assets/fonts/GoogleSans-700.ttf') format('truetype'); font-weight: 700; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: transparent !important;
+  font-family: 'Google Sans', 'Segoe UI', sans-serif;
+  color: #f8fafc;
+  -webkit-font-smoothing: antialiased;
+}
+.hidden { opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }
+.visible { opacity: 1; transition: opacity 0.14s ease; }
+
+.card {
+  width:100%; height:100%; padding:8px 12px; border-radius:9px;
+  background:rgba(12,16,22,0.92); border:1.5px solid #2b3849;
+  display:flex; flex-direction:column; justify-content:space-between;
+}
+.card.over { background:rgba(127,29,29,0.94); border-color:#ef4444; }
+.top { display:flex; align-items:center; justify-content:space-between; }
+.spd { font-size:20px; font-weight:700; color:#f8fafc; }
+.spd span { font-size:11px; color:#94a3b8; font-weight:500; margin-left:4px; }
+.badge { padding:3px 10px; border-radius:5px; font-size:10px; font-weight:700; border:1px solid #22c55e; background:#14532d; color:#86efac; }
+.badge.off { border-color:#f59e0b; background:#451a03; color:#fde68a; }
+.badge.over { border-color:#ef4444; background:#7f1d1d; color:#fecaca; }
+.rep { font-size:11px; font-weight:700; color:#94a3b8; min-width:96px; text-align:right; }
+.bar { position:relative; height:12px; background:rgba(30,41,59,0.9); border-radius:6px; overflow:hidden; }
+.fill { height:100%; background:linear-gradient(90deg,#0ea5e9,#22c55e); border-radius:6px; }
+.fill.over { background:linear-gradient(90deg,#f59e0b,#ef4444); }
+.lim { position:absolute; top:0; bottom:0; width:2px; background:#f8fafc; left:86.95%; }
+.ftr { display:flex; justify-content:space-between; font-size:9px; color:#94a3b8; }
+</style></head><body><div id="box" class="card hidden">
+  <div class="top">
+    <div class="spd" id="spd">0<span>/ 60 km/h</span></div>
+    <div class="badge" id="bdg">LIMITADOR ON</div>
+    <div class="rep" id="rep">SEM REPAROS</div>
+  </div>
+  <div class="bar"><div class="fill" id="fill" style="width:0%"></div><div class="lim"></div></div>
+  <div class="ftr"><span id="fl">PIT ROAD</span><span id="fr">LIM 60</span></div>
+</div><script>
+
+const API_BASE = 'http://obs:4747';
+const ASSET_BASE = 'http://obs:4747/assets';
+const LIC_PALETTE = {
+  P: ['#1b1c20','#b8bcc6','#ffffff'],
+  A: ['#0a3c8c','#2d84ff','#93c8ff'],
+  B: ['#175c1f','#38c242','#9ff5a1'],
+  C: ['#665008','#e0b516','#ffe36e'],
+  D: ['#7d340a','#eb6d1e','#ffb885'],
+  R: ['#6e1111','#e03131','#ff9e9e'],
+};
+const TIRE_MAP = {
+  S: ['#ef4444','S'], M: ['#facc15','M'], H: ['#f3f4f6','H'], W: ['#38bdf8','W'], D: ['#ef4444','S']
+};
+function flagSvg(cc) {
+  const c = (cc || 'IR').toUpperCase();
+  if (c === 'BR') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#009c3b"/><polygon points="12,2 21,8 12,14 3,8" fill="#ffdf00"/><circle cx="12" cy="8" r="3.8" fill="#002776"/><line x1="8.8" y1="7.7" x2="15.2" y2="8.5" stroke="#fff" stroke-width="1"/></svg>`;
+  if (c === 'US') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><g fill="#b22234"><rect y="0" width="24" height="2.3"/><rect y="4.6" width="24" height="2.3"/><rect y="9.2" width="24" height="2.3"/><rect y="13.8" width="24" height="2.3"/></g><rect width="10.5" height="9" fill="#0a3161"/></svg>`;
+  if (c === 'DE') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#111"/><rect y="5.3" width="24" height="5.4" fill="#d00"/><rect y="10.7" width="24" height="5.3" fill="#ffce00"/></svg>`;
+  if (c === 'ES') return `<svg viewBox="0 0 24 16"><rect width="24" height="4" fill="#aa151b"/><rect y="4" width="24" height="8" fill="#f1bf00"/><rect y="12" width="24" height="4" fill="#aa151b"/></svg>`;
+  if (c === 'CA') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect width="6.5" height="16" fill="#d80621"/><rect x="17.5" width="6.5" height="16" fill="#d80621"/><circle cx="12" cy="8" r="3.2" fill="#d80621"/></svg>`;
+  if (c === 'GB') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#012169"/><path d="M0,0 L24,16 M24,0 L0,16" stroke="#fff" stroke-width="3"/><path d="M0,0 L24,16 M24,0 L0,16" stroke="#c8102e" stroke-width="1.3"/><path d="M12,0 V16 M0,8 H24" stroke="#fff" stroke-width="4.5"/><path d="M12,0 V16 M0,8 H24" stroke="#c8102e" stroke-width="2.5"/></svg>`;
+  if (c === 'IT') return `<svg viewBox="0 0 24 16"><rect width="8" height="16" fill="#009246"/><rect x="8" width="8" height="16" fill="#fff"/><rect x="16" width="8" height="16" fill="#ce2b37"/></svg>`;
+  if (c === 'FR') return `<svg viewBox="0 0 24 16"><rect width="8" height="16" fill="#002395"/><rect x="8" width="8" height="16" fill="#fff"/><rect x="16" width="8" height="16" fill="#ed2939"/></svg>`;
+  if (c === 'JP') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><circle cx="12" cy="8" r="4.5" fill="#bc002d"/></svg>`;
+  if (c === 'AR') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#74acdf"/><rect y="5.3" width="24" height="5.4" fill="#fff"/><rect y="10.7" width="24" height="5.3" fill="#74acdf"/><circle cx="12" cy="8" r="1.8" fill="#f6b40e"/></svg>`;
+  if (c === 'PT') return `<svg viewBox="0 0 24 16"><rect width="9.5" height="16" fill="#006600"/><rect x="9.5" width="14.5" height="16" fill="#ff0000"/><circle cx="9.5" cy="8" r="2.8" fill="#ff0"/></svg>`;
+  if (c === 'NL') return `<svg viewBox="0 0 24 16"><rect width="24" height="5.3" fill="#ae1c28"/><rect y="5.3" width="24" height="5.4" fill="#fff"/><rect y="10.7" width="24" height="5.3" fill="#21468b"/></svg>`;
+  if (c === 'AU' || c === 'NZ') return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#00247d"/><rect width="10" height="8" fill="#012169"/><path d="M5,0 V8 M0,4 H10" stroke="#fff" stroke-width="2"/><path d="M5,0 V8 M0,4 H10" stroke="#c8102e" stroke-width="1"/></svg>`;
+  return `<svg viewBox="0 0 24 16"><rect width="24" height="16" fill="#1e293b"/><text x="12" y="11" fill="#cbd5e1" font-size="8" font-weight="700" text-anchor="middle">${c.slice(0,2)}</text></svg>`;
+}
+function licPillHtml(r) {
+  const [bg, brd, fg] = LIC_PALETTE[r.lic_letter] || LIC_PALETTE.R;
+  let dTxt = '', dCol = fg;
+  if (r.ir_delta !== null && r.ir_delta !== undefined) {
+    dTxt = r.ir_delta >= 0 ? `+${r.ir_delta}` : `${r.ir_delta}`;
+    dCol = r.ir_delta > 0 ? '#86efac' : (r.ir_delta < 0 ? '#fca5a5' : fg);
+  }
+  return `<div class="pill" style="background:${bg};border-color:${brd};color:${fg}"><span>${r.lic_str}</span><span>${r.ir_k}</span><span style="color:${dCol}">${dTxt}</span></div>`;
+}
+function tireBadgeHtml(tire) {
+  const [col, ch] = TIRE_MAP[tire] || TIRE_MAP.S;
+  return `<span class="tire" style="border-color:${col};color:${col}">${ch}</span>`;
+}
+function logoHtml(r) {
+  return r.logo ? `<img class="logo" src="${ASSET_BASE}/car_logos/${r.logo}" alt=""/>` : `<span class="logo"></span>`;
+}
+const PREVIEW = new URLSearchParams(location.search).get('preview') === '1';
+const STATE_URL = `${API_BASE}/api/state${PREVIEW ? '?preview=1' : ''}`;
+
+async function fetchState(timeoutMs) {
+  const ac = new AbortController();
+  const tid = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const resp = await fetch(STATE_URL, {cache: 'no-store', signal: ac.signal});
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch (_e) {
+    return null;
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
+function startLoop(onState, onDisconnect, liveMs, retryMs = 350) {
+  let alive = false;
+  async function step() {
+    const st = await fetchState(alive ? 450 : 500);
+    if (st) {
+      alive = true;
+      onState(st);
+      setTimeout(step, liveMs);
+    } else {
+      alive = false;
+      onDisconnect();
+      setTimeout(step, retryMs);
+    }
+  }
+  step();
+}
+
+const box=document.getElementById('box'), spd=document.getElementById('spd'), bdg=document.getElementById('bdg'),
+      rep=document.getElementById('rep'), fill=document.getElementById('fill'), fl=document.getElementById('fl'), fr=document.getElementById('fr');
+function renderState(st) {
+  const inPit = st.connected && (st.on_pit_road || st.in_pit_stall);
+  if (!inPit && !PREVIEW) { box.className='card hidden'; return; }
+  const s = inPit ? (st.speed_kph || 0) : 58;
+  const lim = inPit ? (st.pit_speed_limit_kph || 60) : 60;
+  const limOn = inPit ? !!st.pit_limiter_on : true;
+  const repReq = inPit ? (st.pit_repair_left_sec || 0) : 0;
+  const repOpt = inPit ? (st.pit_opt_repair_left_sec || 0) : 12;
+  const over = s > lim + 2;
+  box.className = over ? 'card visible over' : 'card visible';
+  spd.innerHTML = `${Math.round(s)}<span>/ ${Math.round(lim)} km/h</span>`;
+  bdg.textContent = limOn ? 'LIMITADOR ON' : 'LIMITADOR OFF';
+  bdg.className = limOn ? 'badge' : (over ? 'badge off over' : 'badge off');
+  if (repReq > 0) { rep.textContent=`OBR ${Math.round(repReq)}s`; rep.style.color='#f87171'; }
+  else if (repOpt > 0) { rep.textContent=`OPC ${Math.round(repOpt)}s`; rep.style.color='#fbbf24'; }
+  else { rep.textContent='SEM REPAROS'; rep.style.color='#94a3b8'; }
+  fill.style.width = `${Math.max(0,Math.min(100,(s/(lim*1.15))*100))}%`;
+  fill.className = over ? 'fill over' : 'fill';
+  fl.textContent = (inPit && st.in_pit_stall) ? 'PARADO NO BOX' : 'PIT ROAD';
+  fr.textContent = `LIM ${Math.round(lim)}`;
+}
+startLoop(renderState, () => box.className='card hidden', 50);
+</script></body></html>

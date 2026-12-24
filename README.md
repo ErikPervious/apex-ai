@@ -36,17 +36,19 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
 ## Recursos Principais
 
 * **Motor Determinístico Local (0 ms, sem custo de API):**
-  * Monitoramento a 60 Hz de combustível, autonomia, ritmo, incidentes, bandeiras, clima, temperaturas de água/óleo, brake bias e diagnósticos reais da SDK.
+  * Monitoramento a 60 Hz de combustível, autonomia, ritmo, incidentes, bandeiras, clima (incluindo vento e borracha da pista), temperaturas de água/óleo, brake bias, TC/TC2/ABS, ERS, DRS, P2P e diagnósticos reais da SDK.
   * Fila de áudio com prioridade, cooldown e filtro opcional de rádio de equipe (passa-banda 300–3400 Hz + squelch).
-  * Comandos locais imediatos por voz (**Push-to-Talk no volante/teclado com botão único ou combinação, ex: `RSB + A`** ou *wake word* contínua **"Apex"** / **"Engenheiro"**) ou clique: combustível exato ou automático até o fim, troca individual/completa de pneus, exclusividade (*"apenas abastecer 50"* desmarca o restante antes), para-brisa, Fast Repair e macros de chat.
+  * Comandos locais imediatos por voz (**Push-to-Talk no volante/teclado com botão único ou combinação, ex: `RSB + A`** ou *wake word* contínua **"Apex"** / **"Engenheiro"**) ou clique: combustível exato ou automático até o fim, troca individual/completa de pneus, exclusividade (*"apenas abastecer 50"* desmarca o restante antes), para-brisa, Fast Repair, controle dos overlays e macros de chat.
+  * **Auto-Fuel Inteligente:** em corrida, calcula e programa automaticamente o combustível exato de chegada no Black Box (respeitando qualquer edição manual do piloto no F4) e alerta caso o limitador de pit esteja desligado (`pit_limiter_off`).
   * **Rejoin Helper (Visual + Voz):** detecta quando o carro está fora da pista ou parado e informa o intervalo exato até o próximo carro se aproximando (`HOLD` / `Caution` / `Clear`).
-  * **Análise de Curvas (60 Hz) e Histórico de Carreira:** detecta curvas automaticamente, envia dicas pontuais apenas em grandes desvios/ganhos e armazena sessões separadas por carro, pista e ambiente (`online_official`, `online_unofficial`, `offline`).
-* **Estrategista IA Sob Demanda (Gemini):**
-  * Envia snapshot enxuto da telemetria real (incluindo SOF, projeção de `±iR`, líder/Top 3, rivais, programação atual do Black Box de pit, resumo de curvas e histórico de carreira).
+  * **Coach Instantâneo de Curvas (60 Hz) e Histórico de Carreira:** detecta curvas automaticamente com feedback imediato ao sair da curva (sem atraso e sem alarme falso de bandeira azul na largada) e armazena sessões separadas por carro, pista e ambiente (`online_official`, `online_unofficial`, `offline`).
+* **Estrategista IA Sob Demanda & Pós-Corrida (Gemini):**
+  * Envia snapshot enxuto da telemetria real (incluindo SOF, projeção de `±iR`, líder/Top 3, rivais, programação atual do Black Box de pit, Pit Exit Ghost, TC/ABS/ERS/DRS/P2P, vento/borracha, resumo de curvas e histórico de carreira).
   * Validação estrita de ações (*whitelist* + limite da capacidade do tanque) e fallback local automático quando a API não estiver configurada ou indisponível.
+  * **Minhas Corridas & Telemetria (Pós-Corrida):** tela dedicada (acessível mesmo com o iRacing fechado) com catálogo por carro/pista, gráficos de voltas e curvas e **Debriefing IA** em 4 tópicos (com leitura em voz alta e fallback offline determinístico).
 * **Interface Nativa PySide6 (baixo consumo de RAM):**
-  * **Monitor 2 (Pit Wall):** painel completo responsivo (`1366×768` até `2560×1600`), grid com bandeiras, logos oficiais de montadoras, licenças e projeção `±iR` ao vivo, telemetria de pedais 60 Hz e rádio transcrito.
-  * **Monitor 1 (Overlays Transparentes):** `Standings`, `Relative`, `Spotter + Rejoin Helper` e `Inputs 60 Hz` como janelas flutuantes *click-through* (requer iRacing em modo *Borderless Windowed*).
+  * **Monitor 2 (Pit Wall) & Modo Bandeja (1 Monitor):** painel completo responsivo (`1366×768` até `2560×1600`), grid **multiclasse BO2** com bandeiras, logos oficiais de montadoras, licenças e projeção `±iR` ao vivo, aba **Mapa da Pista + Pit Exit Ghost**, telemetria de pedais 60 Hz, rádio transcrito e opção de minimizar/iniciar na bandeja do Windows (`QSystemTrayIcon`).
+  * **Monitor 1 (9 Overlays Transparentes + Customizador):** `Standings BO2`, `Relative BO2`, `Spotter + Rejoin`, `Inputs 60 Hz`, `Radar de Proximidade (estilo Forza Motorsport)`, `Pit Lane Bar`, `Delta Bar F1`, `Mini Combustível` e `Mapa da Pista` — todos *click-through* quando travados, com ajuste individual de escala, opacidade, linhas do grid e carros no relative (requer iRacing em modo *Borderless Windowed*).
 
 ## Estrutura do Projeto
 
@@ -58,15 +60,15 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
 │   └── settings.yaml       # Preferências de telemetria, áudio, voz, regras e overlays
 ├── obs/                    # Arquivos HTML locais para OBS Studio (auto-conectam sem atualizar cache)
 ├── src/
-│   ├── actions/            # PitController (BroadcastMsg) e CommandRouter (pt-BR)
-│   ├── ai/                 # RaceStrategist (Gemini + fallback local)
+│   ├── actions/            # PitController (BroadcastMsg), AutoFuelController e CommandRouter (pt-BR)
+│   ├── ai/                 # RaceStrategist (Gemini + Debriefing pós-corrida + fallback local)
 │   ├── audio/              # AudioPlayer (fila com prioridade), Edge/Gemini TTS, rádio FX e wake word
 │   ├── diagnostics/        # Captura global de erros e abertura automática de Issue no GitHub
 │   ├── input/              # Push-to-Talk (volante/teclado, botão único ou combo) e atalhos opcionais
-│   ├── obs/                # Micro-servidor local (127.0.0.1:4747) para OBS Browser Source
+│   ├── obs/                # Micro-servidor local (127.0.0.1:4747) para 9 overlays OBS Browser Source
 │   ├── rules/              # Motor determinístico de alertas e Rejoin por voz
-│   ├── telemetry/          # IRacingClient, MockTelemetryClient, Elo/SOF, LapCornerAnalyzer, SessionStore
-│   ├── ui/desktop/         # PitWallWindow, overlays transparentes, widgets e configurações
+│   ├── telemetry/          # IRacingClient, MockTelemetryClient, Elo/SOF, TrackMap/PitExit, LapCornerAnalyzer, SessionStore
+│   ├── ui/desktop/         # PitWallWindow, 9 overlays transparentes, AnalyticsDialog (pós-corrida), bandeja e configs
 │   └── main.py             # Orquestrador principal
 ├── tests/                  # Testes automatizados (pytest)
 ├── abrir_engenheiro.bat      # Atalho Windows com verificação de ambiente (modo iRacing)
@@ -113,6 +115,11 @@ Os overlays flutuam diretamente sobre o iRacing (*Borderless Windowed*), ficam *
   * **Relative BO2** (`530 × 276`): `obs/relative.html` (ou `http://127.0.0.1:4747/overlay/relative`)
   * **Inputs 60 Hz** (`540 × 116`): `obs/inputs.html` (ou `http://127.0.0.1:4747/overlay/inputs`)
   * **Spotter + Rejoin** (`480 × 78`): `obs/spotter.html` (ou `http://127.0.0.1:4747/overlay/spotter`)
+  * **Radar Forza** (`260 × 260`): `obs/radar.html` (ou `http://127.0.0.1:4747/overlay/radar`)
+  * **Pit Lane Bar** (`460 × 88`): `obs/pit_lane.html` (ou `http://127.0.0.1:4747/overlay/pit_lane`)
+  * **Delta Bar F1** (`360 × 74`): `obs/delta_bar.html` (ou `http://127.0.0.1:4747/overlay/delta_bar`)
+  * **Mini Combustível** (`300 × 84`): `obs/mini_fuel.html` (ou `http://127.0.0.1:4747/overlay/mini_fuel`)
+  * **Mapa da Pista + Pit Exit Ghost** (`320 × 260`): `obs/track_map.html` (ou `http://127.0.0.1:4747/overlay/track_map`)
 
 ## Testes
 

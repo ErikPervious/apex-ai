@@ -598,7 +598,7 @@ class HelpGuideDialog(QDialog):
                 "• Comandos de box por voz ou clique em 0 ms.\n"
                 "• Liga, desliga, trava e destrava overlays por voz.\n"
                 "• Alertas automáticos (combustível, chuva, incidentes, bandeiras, Rejoin Helper).\n"
-                "• Telemetria 60 Hz, análise de curvas e OBS Studio."
+                "• Telemetria 60 Hz, Auto-Fuel, 9 overlays (Radar Forza, Pit Lane, Delta F1, Mini Comb., Mapa da Pista + Pit Exit Ghost), modo bandeja e OBS Studio."
             )
         )
         btn_go_off = QPushButton("Ver exemplos Sem IA →")
@@ -851,10 +851,10 @@ class HelpGuideDialog(QDialog):
             ("Comandos de Box e Chat por voz/clique", "✅ Sim (0 ms)", "✅ Sim (0 ms)"),
             ("Overlays Transparentes BO2 + Controle por voz", "✅ Sim (0 ms)", "✅ Sim (0 ms)"),
             ("Alertas automáticos + Rejoin Helper voz", "✅ Sim", "✅ Sim"),
-            ("Telemetria 60 Hz, Curvas e OBS Browser Source", "✅ Sim", "✅ Sim"),
+            ("Telemetria 60 Hz, Auto-Fuel, Curvas e OBS", "✅ Sim", "✅ Sim"),
             ("Perguntas livres de estratégia e ritmo", "⚡ Respostas locais básicas", "✅ Análise completa Gemini"),
             ("Memória de conversa contínua no rádio", "⚡ Limitada", "✅ Últimas 6 falas"),
-            ("Análise personalizada de curvas e carreira", "📊 Salva em disco", "✅ Explica ao vivo no rádio"),
+            ("Pós-corrida: Minhas Corridas & Debriefing", "📊 Gráficos + resumo local", "✅ Debriefing IA + voz"),
         )
         for r_idx, (feat, c_off, c_ai) in enumerate(rows, start=1):
             l0 = QLabel(feat)

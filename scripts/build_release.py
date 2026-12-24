@@ -57,6 +57,18 @@ def build_release() -> Path:
 
     py = sys.executable
 
+    # Usa sempre o config/settings.yaml limpo versionado no Git (evita empacotar preferencias locais do dev)
+    clean_settings = work_dir / "config" / "settings.yaml"
+    clean_settings.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        raw_cfg = subprocess.check_output(
+            ["git", "show", "HEAD:config/settings.yaml"],
+            cwd=str(ROOT),
+        )
+        clean_settings.write_bytes(raw_cfg)
+    except Exception:
+        shutil.copy2(ROOT / "config" / "settings.yaml", clean_settings)
+
     # 1) Empacota o aplicativo principal standalone (ApexAI.exe + _internal com Python + libs)
     app_dist = work_dir / "app_dist"
     app_build = work_dir / "app_build"
@@ -84,7 +96,7 @@ def build_release() -> Path:
             "--add-data",
             f"{ROOT / 'docs' / 'images'};docs/images",
             "--add-data",
-            f"{ROOT / 'config' / 'settings.yaml'};config",
+            f"{clean_settings};config",
             "--add-data",
             f"{ROOT / 'obs'};obs",
             "--hidden-import",

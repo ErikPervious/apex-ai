@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+import re
 import time
 from typing import Any
 
@@ -36,6 +37,27 @@ except ImportError:  # pragma: no cover - opcional quando rodando apenas em modo
     irsdk = None
 
 
+def parse_pit_speed_limit_kph(raw: Any) -> float | None:
+    """Converte WeekendInfo.TrackPitSpeedLimit (ex.: '60.00 kph', '45.00 mph', 60) para km/h."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return round(val, 1) if 10.0 <= val <= 200.0 else None
+    text = str(raw).strip().lower()
+    if not text:
+        return None
+    m = re.search(r"(\d+(?:\.\d+)?)", text)
+    if not m:
+        return None
+    val = float(m.group(1))
+    if "mph" in text or "mi/h" in text:
+        val *= 1.60934
+    elif "m/s" in text:
+        val *= 3.6
+    return round(val, 1) if 10.0 <= val <= 200.0 else None
+
+
 class IRacingClient(TelemetryClient):
     """Wrapper seguro e somente-leitura para a SDK oficial do iRacing (pyirsdk).
 
@@ -68,6 +90,7 @@ class IRacingClient(TelemetryClient):
         self._subsession_id: int = 0
         self._incident_limit: int | None = None
         self._fuel_max_l: float | None = None
+        self._pit_speed_limit_kph: float | None = None
         self._rpm_redline: float = 8200.0
         self._rpm_shift: float = 7600.0
         self._start_pos_by_idx: dict[int, int] = {}
@@ -142,6 +165,7 @@ class IRacingClient(TelemetryClient):
     def _reset_session_tracking(self) -> None:
         self._last_session_info_update = -1
         self._last_session_num = -1
+        self._pit_speed_limit_kph = None
         self._drivers_by_idx.clear()
         self._start_pos_by_idx.clear()
         self._car_stint_laps.clear()
@@ -197,6 +221,7 @@ class IRacingClient(TelemetryClient):
         session_info = self._get("SessionInfo") or {}
 
         self._track_name = str(weekend_info.get("TrackDisplayName") or weekend_info.get("TrackName") or "Unknown")
+        self._pit_speed_limit_kph = parse_pit_speed_limit_kph(weekend_info.get("TrackPitSpeedLimit"))
 
         subsession_id = int(weekend_info.get("SubSessionID") or 0)
         official_flag = int(weekend_info.get("Official") or 0)
@@ -624,6 +649,9 @@ class IRacingClient(TelemetryClient):
         delta_best_ok = bool(self._get("LapDeltaToBestLap_OK", False))
         delta_best = float(self._get("LapDeltaToBestLap", 0.0)) if delta_best_ok else None
 
+        delta_opt_ok = bool(self._get("LapDeltaToOptimalLap_OK", False))
+        delta_opt = float(self._get("LapDeltaToOptimalLap", 0.0)) if delta_opt_ok else None
+
         delta_sess_ok = bool(self._get("LapDeltaToSessionBestLap_OK", False))
         delta_sess = float(self._get("LapDeltaToSessionBestLap", 0.0)) if delta_sess_ok else None
 
@@ -672,6 +700,8 @@ class IRacingClient(TelemetryClient):
         speed_kph = speed_mps * 3.6
         raw_flags = int(self._get("SessionFlags", 0))
         raw_eng_warn = int(self._get("EngineWarnings", 0))
+        raw_pit_lim = self._get("dcPitSpeedLimiter")
+        pit_limiter_on = bool(raw_eng_warn & 0x10) or bool(raw_pit_lim)
         car_left_right = int(self._get("CarLeftRight", 0) or 0)
         track_surface = TrackSurface.from_raw(self._get("PlayerTrackSurface"))
 
@@ -781,6 +811,7 @@ class IRacingClient(TelemetryClient):
                 last_lap_time_sec=last_lap_time,
                 best_lap_time_sec=best_lap_time,
                 delta_to_best_sec=delta_best,
+                delta_to_optimal_sec=delta_opt,
                 delta_to_session_best_sec=delta_sess,
                 recent_lap_times_sec=list(self._recent_lap_times),
             ),
@@ -809,6 +840,8 @@ class IRacingClient(TelemetryClient):
                     if int(self._get("PitSvTireCompound", -1)) >= 0
                     else None
                 ),
+                pit_speed_limit_kph=self._pit_speed_limit_kph,
+                pit_limiter_on=pit_limiter_on,
             ),
             inputs=DriverInputState(
                 throttle=max(0.0, min(1.0, float(self._get("Throttle", 0.0)))),

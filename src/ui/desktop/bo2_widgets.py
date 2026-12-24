@@ -52,11 +52,17 @@ class Bo2StandingsWidget(QWidget):
         self._max_rows = max_rows
         self._state: RaceState | None = None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(320 if compact else 600, 175 if compact else 260)
+        self.setMinimumSize(320 if compact else 420, 175 if compact else 180)
 
     def set_state(self, state: RaceState) -> None:
         self._state = state
         self.update()
+
+    def set_max_rows(self, max_rows: int) -> None:
+        clamped = max(4, min(24, int(max_rows)))
+        if clamped != self._max_rows:
+            self._max_rows = clamped
+            self.update()
 
     def _select_rows(self, standings: list[RivalInfo], max_rows: int) -> list[RivalInfo | None]:
         if len(standings) <= max_rows:
@@ -76,6 +82,66 @@ class Bo2StandingsWidget(QWidget):
             result.append(None)
         result.extend(standings[start:end])
         return result
+
+    def _build_multiclass_items(
+        self,
+        standings: list[RivalInfo],
+        max_rows: int,
+    ) -> list[RivalInfo | dict[str, object] | None]:
+        class_order: list[int] = []
+        by_class: dict[int, list[RivalInfo]] = {}
+        for entry in standings:
+            cid = entry.car_class_id
+            if cid not in by_class:
+                class_order.append(cid)
+                by_class[cid] = []
+            by_class[cid].append(entry)
+
+        if len(class_order) <= 1:
+            return list(self._select_rows(standings, max_rows))
+
+        # Ordena classes pela melhor posicao geral e seleciona fatia equilibrada garantindo o piloto visivel
+        class_order.sort(key=lambda cid: min(e.position or 999 for e in by_class[cid]))
+        selected_ids: set[int] = set()
+        player = next((e for e in standings if e.is_player), None)
+        if player is not None:
+            selected_ids.add(player.car_idx)
+
+        # Garante o lider de cada classe
+        for cid in class_order:
+            if len(selected_ids) < max_rows:
+                selected_ids.add(by_class[cid][0].car_idx)
+
+        # Completa priorizando a classe do piloto, depois as demais em ordem
+        if player is not None:
+            p_cls = by_class.get(player.car_class_id, [])
+            p_idx = next((i for i, e in enumerate(p_cls) if e.is_player), 0)
+            for dist in range(1, len(p_cls)):
+                for cand in (p_idx - dist, p_idx + dist):
+                    if 0 <= cand < len(p_cls) and len(selected_ids) < max_rows:
+                        selected_ids.add(p_cls[cand].car_idx)
+        for cid in class_order:
+            for e in by_class[cid]:
+                if len(selected_ids) < max_rows:
+                    selected_ids.add(e.car_idx)
+
+        items: list[RivalInfo | dict[str, object] | None] = []
+        for cid in class_order:
+            cls_all = by_class[cid]
+            cls_sel = [e for e in cls_all if e.car_idx in selected_ids]
+            if not cls_sel:
+                continue
+            sample = cls_all[0]
+            items.append(
+                {
+                    "kind": "class_header",
+                    "name": sample.car_class_name or sample.car_screen_name or f"Class {cid}",
+                    "color": sample.car_class_color or "#38bdf8",
+                    "count": len(cls_all),
+                }
+            )
+            items.extend(cls_sel)
+        return items
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -98,9 +164,17 @@ class Bo2StandingsWidget(QWidget):
             return
 
         standings = state.standings
-        avail_rows = max(4, int((h - top_h - sub_h - 4) // row_h))
+        n_classes = len({e.car_class_id for e in standings})
+        is_multiclass = n_classes > 1
+        cls_hdr_h = (round(17.5 * scale) if not narrow else 15.0) if is_multiclass else 0.0
+        usable_h = max(row_h, h - top_h - sub_h - 4 - (n_classes * cls_hdr_h if is_multiclass else 0.0))
+        avail_rows = max(4, int(usable_h // row_h))
         effective_max = min(max(self._max_rows, 14), avail_rows) if self._compact else min(self._max_rows, avail_rows)
-        rows = self._select_rows(standings, effective_max)
+        rows = (
+            self._build_multiclass_items(standings, effective_max)
+            if is_multiclass
+            else list(self._select_rows(standings, effective_max))
+        )
 
         top_w = w if narrow else w * 0.76
         p.fillRect(QRectF(0, 0, top_w, top_h), QColor(10, 11, 14, 248))
@@ -120,11 +194,11 @@ class Bo2StandingsWidget(QWidget):
         y = top_h + 2.0
         p.fillRect(QRectF(0, y, w, sub_h), QColor(12, 14, 18, 248))
 
-        class_name = standings[0].car_class_name or state.car_name or "Class"
+        class_name = "MULTICLASS" if is_multiclass else (standings[0].car_class_name or state.car_name or "Class")
         max_cls_chars = 15 if narrow else int(20 * scale)
         if len(class_name) > max_cls_chars:
             class_name = class_name[: max_cls_chars - 1] + "…"
-        cls_bg = QColor(standings[0].car_class_color or "#ffffff")
+        cls_bg = QColor("#1e293b") if is_multiclass else QColor(standings[0].car_class_color or "#ffffff")
         cls_w = min(w * 0.30, (104.0 if narrow else 132.0 * scale))
         p.fillRect(QRectF(0, y, cls_w, sub_h), cls_bg)
         lum = 0.299 * cls_bg.red() + 0.587 * cls_bg.green() + 0.114 * cls_bg.blue()
@@ -203,6 +277,20 @@ class Bo2StandingsWidget(QWidget):
             if entry is None:
                 p.fillRect(QRectF(0, y, w, 3.0), QColor(12, 13, 16, 245))
                 y += 3.0
+                continue
+            if isinstance(entry, dict) and entry.get("kind") == "class_header":
+                hdr_h = round(17.5 * scale) if not narrow else 15.0
+                if y + hdr_h > h + 1.0:
+                    break
+                c_col = QColor(str(entry.get("color") or "#38bdf8"))
+                p.fillRect(QRectF(0, y, w, hdr_h), QColor(16, 20, 26, 248))
+                p.fillRect(QRectF(0, y, 5.0, hdr_h), c_col)
+                p.fillRect(QRectF(0, y + hdr_h - 1.0, w, 1.0), QColor(c_col.red(), c_col.green(), c_col.blue(), 135))
+                p.setPen(c_col.lighter(128))
+                p.setFont(make_font(pixel_size=max(8, int(round(9.8 * scale))), weight=QFont.Weight.Bold))
+                c_lbl = f"{str(entry.get('name', '')).upper()}  ·  {entry.get('count', 0)} CARROS"
+                p.drawText(QRectF(10, y, w - 20, hdr_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, c_lbl)
+                y += hdr_h
                 continue
             if y + row_h > h + 1.0:
                 break
@@ -345,11 +433,17 @@ class Bo2RelativeWidget(QWidget):
         self._cars_each_side = cars_each_side
         self._state: RaceState | None = None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(320 if compact else 480, 175 if compact else 240)
+        self.setMinimumSize(320 if compact else 340, 165 if compact else 165)
 
     def set_state(self, state: RaceState) -> None:
         self._state = state
         self.update()
+
+    def set_cars_each_side(self, count: int) -> None:
+        clamped = max(1, min(8, int(count)))
+        if clamped != self._cars_each_side:
+            self._cars_each_side = clamped
+            self.update()
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -383,9 +477,10 @@ class Bo2RelativeWidget(QWidget):
         p.drawText(QRectF(w * 0.74, 0, w * 0.26 - 8, hdr_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, datetime.now().strftime("%H:%M"))
 
         rel = state.relative
+        is_multiclass = len({r.car_class_id for r in rel}) > 1
         p_idx = next((i for i, r in enumerate(rel) if r.is_player), len(rel) // 2)
         max_rows_fit = max(3, int((h - hdr_h - ftr_h) // row_h))
-        side = min(max(self._cars_each_side, 5), max(1, (max_rows_fit - 1) // 2))
+        side = min(self._cars_each_side, max(1, (max_rows_fit - 1) // 2))
         window = rel[max(0, p_idx - side) : min(len(rel), p_idx + side + 1)]
 
         show_last = w >= 470.0
@@ -424,6 +519,8 @@ class Bo2RelativeWidget(QWidget):
                 else (QColor(36, 39, 44, 240) if idx_r % 2 == 0 else QColor(30, 33, 38, 240))
             )
             p.fillRect(QRectF(0, y, w, row_h), bg)
+            if is_multiclass:
+                p.fillRect(QRectF(0, y, 4.0, row_h), QColor(entry.car_class_color or "#38bdf8"))
             p.setPen(QPen(QColor(82, 88, 98, 170), 0.7))
             p.drawLine(QPointF(0, y + row_h - 0.35), QPointF(w, y + row_h - 0.35))
 
@@ -506,7 +603,7 @@ class Bo2SpotterRejoinWidget(QWidget):
         super().__init__(parent)
         self._state: RaceState | None = None
         self._preview_mode = False
-        self.setMinimumSize(460, 74)
+        self.setMinimumSize(330, 54)
 
     def set_preview_mode(self, enabled: bool) -> None:
         self._preview_mode = enabled

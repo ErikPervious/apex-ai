@@ -28,6 +28,9 @@ OBS_OVERLAY_SPECS: tuple[tuple[str, str, int, int], ...] = (
     ("inputs", "Inputs Telemetry 60 Hz (Pedais + RPM + Volante)", 540, 116),
     ("spotter", "Spotter Visual + Rejoin Helper", 480, 78),
     ("radar", "Radar de Proximidade (Forza Style)", 260, 260),
+    ("pit_lane", "Pit Lane Bar (Velocidade + Limite + Reparos)", 460, 88),
+    ("delta_bar", "Delta Bar F1 (Melhor + Ótimo)", 360, 74),
+    ("mini_fuel", "Mini Combustível (Tanque + Margem + Box)", 300, 84),
 )
 
 
@@ -98,6 +101,19 @@ def serialize_obs_state(state: RaceState) -> dict[str, Any]:
         "clutch": round(state.inputs.clutch, 4),
         "steering_rad": round(state.inputs.steering_rad, 4),
         "abs_active": state.incidents.brake_abs_active,
+        "on_pit_road": state.pit.on_pit_road,
+        "in_pit_stall": state.pit.in_pit_stall,
+        "pit_speed_limit_kph": round(state.pit.pit_speed_limit_kph, 1) if state.pit.pit_speed_limit_kph is not None else None,
+        "pit_limiter_on": state.pit.pit_limiter_on,
+        "pit_repair_left_sec": round(state.diagnostics.pit_repair_left_sec, 1),
+        "pit_opt_repair_left_sec": round(state.diagnostics.pit_opt_repair_left_sec, 1),
+        "delta_best_sec": round(state.timing.delta_to_best_sec, 3) if state.timing.delta_to_best_sec is not None else None,
+        "delta_opt_sec": round(state.timing.delta_to_optimal_sec, 3) if state.timing.delta_to_optimal_sec is not None else None,
+        "fuel_level_l": round(state.fuel.level_l, 1),
+        "fuel_laps_rem": round(state.fuel.laps_remaining, 1) if state.fuel.laps_remaining is not None else None,
+        "fuel_avg_l": round(state.fuel.avg_per_lap_l, 2) if state.fuel.avg_per_lap_l is not None else None,
+        "laps_remain": state.session_laps_remain,
+        "pit_sv_fuel_l": round(state.pit.pit_sv_fuel_l, 1) if (state.pit.pit_sv_flags & 0x10) else 0.0,
         "preview": False,
         "standings": [_serialize_rival(r) for r in state.standings],
         "relative": [_serialize_rival(r) for r in state.relative],
@@ -170,6 +186,19 @@ def _build_preview_state() -> dict[str, Any]:
         "clutch": 0.0,
         "steering_rad": -0.26,
         "abs_active": False,
+        "on_pit_road": True,
+        "in_pit_stall": False,
+        "pit_speed_limit_kph": 60.0,
+        "pit_limiter_on": True,
+        "pit_repair_left_sec": 0.0,
+        "pit_opt_repair_left_sec": 12.0,
+        "delta_best_sec": -0.342,
+        "delta_opt_sec": -0.118,
+        "fuel_level_l": 18.4,
+        "fuel_laps_rem": 6.5,
+        "fuel_avg_l": 2.85,
+        "laps_remain": 5,
+        "pit_sv_fuel_l": 12.0,
         "preview": True,
         "standings": rows,
         "relative": rows,
@@ -731,12 +760,167 @@ startLoop(renderState, () => ctx.clearRect(0, 0, cv.width, cv.height), 33);
 </script></body></html>"""
 
 
+def _html_pit_lane(api_base: str = "", asset_base: str = "/assets") -> str:
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+{_shared_css(asset_base)}
+.card {{
+  width:100%; height:100%; padding:8px 12px; border-radius:9px;
+  background:rgba(12,16,22,0.92); border:1.5px solid #2b3849;
+  display:flex; flex-direction:column; justify-content:space-between;
+}}
+.card.over {{ background:rgba(127,29,29,0.94); border-color:#ef4444; }}
+.top {{ display:flex; align-items:center; justify-content:space-between; }}
+.spd {{ font-size:20px; font-weight:700; color:#f8fafc; }}
+.spd span {{ font-size:11px; color:#94a3b8; font-weight:500; margin-left:4px; }}
+.badge {{ padding:3px 10px; border-radius:5px; font-size:10px; font-weight:700; border:1px solid #22c55e; background:#14532d; color:#86efac; }}
+.badge.off {{ border-color:#f59e0b; background:#451a03; color:#fde68a; }}
+.badge.over {{ border-color:#ef4444; background:#7f1d1d; color:#fecaca; }}
+.rep {{ font-size:11px; font-weight:700; color:#94a3b8; min-width:96px; text-align:right; }}
+.bar {{ position:relative; height:12px; background:rgba(30,41,59,0.9); border-radius:6px; overflow:hidden; }}
+.fill {{ height:100%; background:linear-gradient(90deg,#0ea5e9,#22c55e); border-radius:6px; }}
+.fill.over {{ background:linear-gradient(90deg,#f59e0b,#ef4444); }}
+.lim {{ position:absolute; top:0; bottom:0; width:2px; background:#f8fafc; left:86.95%; }}
+.ftr {{ display:flex; justify-content:space-between; font-size:9px; color:#94a3b8; }}
+</style></head><body><div id="box" class="card hidden">
+  <div class="top">
+    <div class="spd" id="spd">0<span>/ 60 km/h</span></div>
+    <div class="badge" id="bdg">LIMITADOR ON</div>
+    <div class="rep" id="rep">SEM REPAROS</div>
+  </div>
+  <div class="bar"><div class="fill" id="fill" style="width:0%"></div><div class="lim"></div></div>
+  <div class="ftr"><span id="fl">PIT ROAD</span><span id="fr">LIM 60</span></div>
+</div><script>
+{_shared_js_helpers(api_base, asset_base)}
+const box=document.getElementById('box'), spd=document.getElementById('spd'), bdg=document.getElementById('bdg'),
+      rep=document.getElementById('rep'), fill=document.getElementById('fill'), fl=document.getElementById('fl'), fr=document.getElementById('fr');
+function renderState(st) {{
+  const inPit = st.connected && (st.on_pit_road || st.in_pit_stall);
+  if (!inPit && !PREVIEW) {{ box.className='card hidden'; return; }}
+  const s = inPit ? (st.speed_kph || 0) : 58;
+  const lim = inPit ? (st.pit_speed_limit_kph || 60) : 60;
+  const limOn = inPit ? !!st.pit_limiter_on : true;
+  const repReq = inPit ? (st.pit_repair_left_sec || 0) : 0;
+  const repOpt = inPit ? (st.pit_opt_repair_left_sec || 0) : 12;
+  const over = s > lim + 2;
+  box.className = over ? 'card visible over' : 'card visible';
+  spd.innerHTML = `${{Math.round(s)}}<span>/ ${{Math.round(lim)}} km/h</span>`;
+  bdg.textContent = limOn ? 'LIMITADOR ON' : 'LIMITADOR OFF';
+  bdg.className = limOn ? 'badge' : (over ? 'badge off over' : 'badge off');
+  if (repReq > 0) {{ rep.textContent=`OBR ${{Math.round(repReq)}}s`; rep.style.color='#f87171'; }}
+  else if (repOpt > 0) {{ rep.textContent=`OPC ${{Math.round(repOpt)}}s`; rep.style.color='#fbbf24'; }}
+  else {{ rep.textContent='SEM REPAROS'; rep.style.color='#94a3b8'; }}
+  fill.style.width = `${{Math.max(0,Math.min(100,(s/(lim*1.15))*100))}}%`;
+  fill.className = over ? 'fill over' : 'fill';
+  fl.textContent = (inPit && st.in_pit_stall) ? 'PARADO NO BOX' : 'PIT ROAD';
+  fr.textContent = `LIM ${{Math.round(lim)}}`;
+}}
+startLoop(renderState, () => box.className='card hidden', 50);
+</script></body></html>"""
+
+
+def _html_delta_bar(api_base: str = "", asset_base: str = "/assets") -> str:
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+{_shared_css(asset_base)}
+.card {{
+  width:100%; height:100%; padding:6px 12px; border-radius:9px;
+  background:rgba(12,16,22,0.92); border:1.5px solid #2c394b;
+  display:flex; flex-direction:column; justify-content:space-between;
+}}
+.val {{ font-size:21px; font-weight:700; text-align:center; line-height:1.1; }}
+.bar {{ position:relative; height:11px; background:rgba(30,41,59,0.9); border-radius:6px; overflow:hidden; }}
+.fill {{ position:absolute; top:0; bottom:0; border-radius:4px; }}
+.mid {{ position:absolute; left:50%; top:0; bottom:0; width:2px; background:#f8fafc; transform:translateX(-1px); }}
+.ftr {{ display:flex; justify-content:space-between; font-size:10px; color:#cbd5e1; }}
+</style></head><body><div id="box" class="card hidden">
+  <div class="val" id="val">--.---</div>
+  <div class="bar"><div class="fill" id="fill"></div><div class="mid"></div></div>
+  <div class="ftr"><span id="best">MELHOR --</span><span id="opt">ÓTIMO --</span></div>
+</div><script>
+{_shared_js_helpers(api_base, asset_base)}
+const box=document.getElementById('box'), val=document.getElementById('val'), fill=document.getElementById('fill'),
+      best=document.getElementById('best'), opt=document.getElementById('opt');
+function renderState(st) {{
+  const live = st.connected && st.is_on_track;
+  if (!live && !PREVIEW) {{ box.className='card hidden'; return; }}
+  const d = live ? st.delta_best_sec : -0.342;
+  const o = live ? st.delta_opt_sec : -0.118;
+  const fast = d !== null && d !== undefined && d <= 0;
+  const slow = d !== null && d !== undefined && d > 0;
+  box.className = 'card visible';
+  box.style.borderColor = fast ? '#22c55e' : (slow ? '#ef4444' : '#2c394b');
+  val.textContent = (d !== null && d !== undefined) ? `${{d>=0?'+':''}}${{d.toFixed(3)}}s` : '--.---';
+  val.style.color = fast ? '#4ade80' : (slow ? '#f87171' : '#94a3b8');
+  if (d !== null && d !== undefined) {{
+    const mag = Math.min(50, Math.abs(d)/1.5*50);
+    fill.style.background = fast ? '#22c55e' : '#ef4444';
+    fill.style.width = `${{mag}}%`;
+    fill.style.left = fast ? `${{50-mag}}%` : '50%';
+  }} else {{ fill.style.width='0%'; }}
+  best.textContent = (d !== null && d !== undefined) ? `MELHOR ${{d>=0?'+':''}}${{d.toFixed(3)}}` : 'MELHOR --';
+  opt.textContent = (o !== null && o !== undefined) ? `ÓTIMO ${{o>=0?'+':''}}${{o.toFixed(3)}}` : 'ÓTIMO --';
+}}
+startLoop(renderState, () => box.className='card hidden', 50);
+</script></body></html>"""
+
+
+def _html_mini_fuel(api_base: str = "", asset_base: str = "/assets") -> str:
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+{_shared_css(asset_base)}
+.card {{
+  width:100%; height:100%; padding:8px 12px; border-radius:9px;
+  background:rgba(12,16,22,0.92); border:1.5px solid #2b3849;
+  display:flex; flex-direction:column; justify-content:space-between;
+}}
+.row {{ display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; }}
+.k {{ font-size:9px; font-weight:700; color:#8ba0b8; }}
+.v {{ font-size:17px; font-weight:700; color:#f8fafc; }}
+.c {{ text-align:center; }} .r {{ text-align:right; }}
+.ftr {{ border-top:1px solid rgba(45,58,76,0.8); padding-top:4px; display:flex; justify-content:space-between; font-size:10px; }}
+</style></head><body><div id="box" class="card hidden">
+  <div class="row">
+    <div><div class="k">TANQUE</div><div class="v" id="tank">-- L</div></div>
+    <div class="c"><div class="k">AUTONOMIA</div><div class="v" id="auto" style="color:#38bdf8">--</div></div>
+    <div class="r"><div class="k">MARGEM</div><div class="v" id="marg">--</div></div>
+  </div>
+  <div class="ftr"><span id="pit" style="font-weight:700;color:#fbbf24">BOX: SEM FUEL</span><span id="avg" style="color:#94a3b8">-- L/v</span></div>
+</div><script>
+{_shared_js_helpers(api_base, asset_base)}
+const box=document.getElementById('box'), tank=document.getElementById('tank'), auto=document.getElementById('auto'),
+      marg=document.getElementById('marg'), pit=document.getElementById('pit'), avg=document.getElementById('avg');
+function renderState(st) {{
+  const live = st.connected && st.is_on_track;
+  if (!live && !PREVIEW) {{ box.className='card hidden'; return; }}
+  const lvl = live ? (st.fuel_level_l||0) : 18.4;
+  const lapsRem = live ? st.fuel_laps_rem : 6.5;
+  const sessRem = live ? st.laps_remain : 5;
+  const pitFuel = live ? (st.pit_sv_fuel_l||0) : 12.0;
+  const avgL = live ? st.fuel_avg_l : 2.85;
+  box.className = 'card visible';
+  tank.textContent = `${{lvl.toFixed(1)}} L`;
+  auto.textContent = (lapsRem !== null && lapsRem !== undefined) ? `${{lapsRem.toFixed(1)}}v` : '--';
+  if (lapsRem !== null && sessRem !== null && lapsRem !== undefined && sessRem !== undefined) {{
+    const m = lapsRem - sessRem;
+    marg.textContent = `${{m>=0?'+':''}}${{m.toFixed(1)}}v`;
+    const col = m >= 0.5 ? '#4ade80' : (m >= -1.0 ? '#fbbf24' : '#f87171');
+    marg.style.color = col; box.style.borderColor = m >= 0.5 ? '#22c55e' : (m >= -1.0 ? '#f59e0b' : '#ef4444');
+  }} else {{ marg.textContent='--'; marg.style.color='#94a3b8'; box.style.borderColor='#2b3849'; }}
+  if (pitFuel > 0) {{ pit.textContent=`BOX: +${{Math.round(pitFuel)}} L`; pit.style.color='#fbbf24'; }}
+  else {{ pit.textContent='BOX: SEM FUEL'; pit.style.color='#64748b'; }}
+  avg.textContent = avgL ? `${{avgL.toFixed(2)}} L/v` : '-- L/v';
+}}
+startLoop(renderState, () => box.className='card hidden', 200);
+</script></body></html>"""
+
+
 _OVERLAY_RENDERERS: dict[str, Callable[[str, str], str]] = {
     "standings": _html_standings,
     "relative": _html_relative,
     "inputs": _html_inputs,
     "spotter": _html_spotter,
     "radar": _html_radar,
+    "pit_lane": _html_pit_lane,
+    "delta_bar": _html_delta_bar,
+    "mini_fuel": _html_mini_fuel,
 }
 
 
@@ -751,7 +935,7 @@ def sync_local_obs_files(
     api_base = f"http://{host}:{int(port)}"
     paths: dict[str, Path] = {}
     for oid, renderer in _OVERLAY_RENDERERS.items():
-        html = renderer(api_base, "../assets")
+        html = renderer(api_base, f"{api_base}/assets")
         fpath = out_dir / f"{oid}.html"
         if not fpath.exists() or fpath.read_text(encoding="utf-8") != html:
             fpath.write_text(html, encoding="utf-8")

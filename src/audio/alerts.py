@@ -142,4 +142,11 @@ FIXED_ALERTS: dict[str, FixedAlert] = {
         cooldown_sec=30.0,
         category="flags",
     ),
+    "pit_limiter_off": FixedAlert(
+        alert_id="pit_limiter_off",
+        text="Atenção! Limitador de box desligado, reduza a velocidade!",
+        priority=AlertPriority.CRITICAL,
+        cooldown_sec=12.0,
+        category="pit",
+    ),
 }

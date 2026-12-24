@@ -87,6 +87,9 @@ def test_overlays_auto_hide_when_disconnected_or_in_garage() -> None:
             "spotter_rejoin": {"enabled": True},
             "inputs": {"enabled": True},
             "radar": {"enabled": True},
+            "pit_lane": {"enabled": True},
+            "delta_bar": {"enabled": True},
+            "mini_fuel": {"enabled": True},
         },
     )
     qapp.processEvents()
@@ -104,7 +107,7 @@ def test_overlays_auto_hide_when_disconnected_or_in_garage() -> None:
     qapp.processEvents()
     assert not any(w.isVisible() for w in mgr.windows.values())
 
-    # Conectado na garagem/replay (fora do carro): standings/relative visiveis, inputs/spotter ocultos
+    # Conectado na garagem/replay (fora do carro): standings/relative visiveis, overlays de pista ocultos
     current = RaceState(source="iracing", connected=True, is_on_track=False)
     mgr._tick_slow()
     mgr._tick_fast()
@@ -114,13 +117,24 @@ def test_overlays_auto_hide_when_disconnected_or_in_garage() -> None:
     assert not mgr.windows["inputs"].isVisible()
     assert not mgr.windows["spotter_rejoin"].isVisible()
     assert not mgr.windows["radar"].isVisible()
+    assert not mgr.windows["pit_lane"].isVisible()
+    assert not mgr.windows["delta_bar"].isVisible()
+    assert not mgr.windows["mini_fuel"].isVisible()
 
-    # Entrou na pista: todos os habilitados aparecem
+    # Entrou na pista (fora do pit road): todos visiveis EXCETO pit_lane
     current = RaceState(source="iracing", connected=True, is_on_track=True)
     mgr._tick_slow()
     mgr._tick_fast()
     qapp.processEvents()
-    assert all(w.isVisible() for w in mgr.windows.values())
+    assert not mgr.windows["pit_lane"].isVisible()
+    assert all(w.isVisible() for oid, w in mgr.windows.items() if oid != "pit_lane")
+
+    # Entrou no pit road: pit_lane aparece automaticamente
+    from src.telemetry.state import PitState
+    current = RaceState(source="iracing", connected=True, is_on_track=True, pit=PitState(on_pit_road=True, pit_speed_limit_kph=60.0))
+    mgr._tick_fast()
+    qapp.processEvents()
+    assert mgr.windows["pit_lane"].isVisible()
 
     # Fechou o jogo e voltou pro menu de selecao de corrida: oculta tudo de novo
     current = RaceState(source="iracing", connected=False, is_on_track=False)

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QStackedWidget,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -181,6 +182,12 @@ class PitWallWindow(QMainWindow):
 
         QShortcut(QKeySequence("F11"), self, activated=self.toggle_fullscreen)
         QShortcut(QKeySequence("F1"), self, activated=self._open_help)
+
+        self._app_icon = app_icon
+        self._force_quit = False
+        self._tray: QSystemTrayIcon | None = None
+        self._act_tray_lock: QAction | None = None
+        self._init_system_tray()
 
         self._apply_responsive_scale(force=True)
         self._sync_overlay_menu_state()
@@ -845,6 +852,9 @@ class PitWallWindow(QMainWindow):
             ("spotter_rejoin", "Spotter Visual + Rejoin Helper (bo2)"),
             ("inputs", "Inputs Telemetry 60 Hz (Pedais + Volante)"),
             ("radar", "Radar de Proximidade (Centro · Forza Style)"),
+            ("pit_lane", "Pit Lane Bar (Velocidade + Limite + Reparos)"),
+            ("delta_bar", "Delta Bar F1 (Melhor + Ótimo)"),
+            ("mini_fuel", "Mini Combustível (Tanque + Margem + Box)"),
         ):
             act = QAction(lbl, self)
             act.setCheckable(True)
@@ -876,8 +886,103 @@ class PitWallWindow(QMainWindow):
             "🔒 Travar posições (click-through)" if unlocked else "🔓 Destravar para arrastar posições"
         )
         self._act_ov_unlock.blockSignals(False)
+        if self._act_tray_lock is not None:
+            self._act_tray_lock.blockSignals(True)
+            self._act_tray_lock.setChecked(unlocked)
+            self._act_tray_lock.setText(
+                "🔒 Travar Overlays (click-through)" if unlocked else "🔓 Destravar Overlays"
+            )
+            self._act_tray_lock.blockSignals(False)
         active_cnt = sum(1 for oid in self._ov_actions if (cfg.get(oid) or {}).get("enabled", False))
         self._btn_ov.setText(f"Overlays ({active_cnt})" if active_cnt else "Overlays")
+
+    def _init_system_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        tray = QSystemTrayIcon(self._app_icon, self)
+        tray.setToolTip(f"Apex AI v{__version__} — Engenheiro de Corrida")
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu { background: #141a22; color: #eef3f8; border: 1px solid #2e3b4c; padding: 6px; font-size: 12px; }"
+            "QMenu::item { padding: 6px 14px; border-radius: 4px; }"
+            "QMenu::item:selected { background: #1f3347; color: #56c8ff; }"
+            "QMenu::separator { height: 1px; background: #263140; margin: 5px 8px; }"
+        )
+        act_toggle = QAction("Mostrar / Ocultar Painel", self)
+        act_toggle.triggered.connect(self._toggle_window_visibility)
+        menu.addAction(act_toggle)
+
+        act_lock = QAction("🔓 Destravar Overlays", self)
+        act_lock.setCheckable(True)
+        act_lock.toggled.connect(self._toggle_overlay_lock)
+        menu.addAction(act_lock)
+        self._act_tray_lock = act_lock
+
+        act_cfg = QAction("Configurações...", self)
+        act_cfg.triggered.connect(self._show_and_open_settings)
+        menu.addAction(act_cfg)
+
+        menu.addSeparator()
+        act_quit = QAction("Sair do Apex AI", self)
+        act_quit.triggered.connect(self._force_quit_app)
+        menu.addAction(act_quit)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self._tray = tray
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._toggle_window_visibility()
+
+    def _toggle_window_visibility(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+    def _show_and_open_settings(self) -> None:
+        if not self.isVisible():
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+        self._open_settings()
+
+    def _force_quit_app(self) -> None:
+        self._force_quit = True
+        qt_app = QApplication.instance()
+        if qt_app is not None:
+            qt_app.setQuitOnLastWindowClosed(True)
+        self.close()
+        if qt_app is not None:
+            qt_app.quit()
+
+    def closeEvent(self, event) -> None:
+        min_to_tray = bool((self.app.get_public_settings().get("ui") or {}).get("minimize_to_tray", False))
+        if (
+            min_to_tray
+            and not self._force_quit
+            and self._tray is not None
+            and QSystemTrayIcon.isSystemTrayAvailable()
+        ):
+            event.ignore()
+            self.hide()
+            return
+        self._timer.stop()
+        self._fast_inputs_timer.stop()
+        if self._tray is not None:
+            self._tray.hide()
+        if self._crash_manager is not None:
+            self._crash_manager.set_ui_handler(None)
+        self.app.unregister_overlay_callback(self._on_overlays_config_updated)
+        self.overlays.close_all()
+        super().closeEvent(event)
 
     def _toggle_overlay(self, oid: str, checked: bool) -> None:
         self.overlays.set_overlay_enabled(oid, checked)
@@ -896,7 +1001,9 @@ class PitWallWindow(QMainWindow):
         self._sync_overlay_menu_state()
 
     def _on_overlay_moved(self, oid: str, x: int, y: int) -> None:
-        self.app.apply_settings_update({"overlays": {oid: {"x": x, "y": y}}, "_silent": True})
+        self.app.apply_settings_update(
+            {"overlays": {oid: {"x": x, "y": y}}, "_silent": True, "_skip_overlay_callbacks": True}
+        )
 
     def _on_overlays_config_updated(self, ov_cfg: dict) -> None:
         # Pode ser chamado de thread de voz/IA -> redireciona com seguranca para a thread Qt
@@ -924,15 +1031,6 @@ class PitWallWindow(QMainWindow):
                     f"background: #151b23; color: #8b99ab; border: 1px solid #2a3647; border-radius: 4px; "
                     f"padding: {px(2)}px {px(7)}px; font-size: {px(8.5)}px; font-weight: 700;"
                 )
-
-    def closeEvent(self, event) -> None:
-        self._timer.stop()
-        self._fast_inputs_timer.stop()
-        if self._crash_manager is not None:
-            self._crash_manager.set_ui_handler(None)
-        self.app.unregister_overlay_callback(self._on_overlays_config_updated)
-        self.overlays.close_all()
-        super().closeEvent(event)
 
     def _on_crash_report(self, report: CrashReport) -> None:
         self._crash_report_signal.emit(report)
@@ -998,9 +1096,6 @@ class PitWallWindow(QMainWindow):
         self._sync_ai_banner()
 
     def _check_updates_async(self) -> None:
-        if not self.isVisible():
-            return
-
         def _worker() -> None:
             res = check_for_updates()
             if res.update_available and res.release is not None:
@@ -1033,16 +1128,17 @@ class PitWallWindow(QMainWindow):
         return f"✓ Você já está na versão mais recente (v{res.current_version})."
 
     def _show_update_dialog_on_ui_thread(self, release_obj: object) -> None:
-        if not isinstance(release_obj, ReleaseInfo) or not self.isVisible():
+        if not isinstance(release_obj, ReleaseInfo):
             return
         dlg = UpdateDialog(
             release_obj,
             on_ready_to_restart=self._close_for_update,
-            parent=self,
+            parent=self if self.isVisible() else None,
         )
         dlg.exec()
 
     def _close_for_update(self) -> None:
+        self._force_quit = True
         self.close()
         qt_app = QApplication.instance()
         if qt_app is not None:
@@ -1465,9 +1561,15 @@ def run_desktop_app(
     if on_ready is not None:
         on_ready()
     win = PitWallWindow(app, crash_manager=crash_manager)
-    win.show()
-    win.raise_()
-    win.activateWindow()
+    if win._tray is not None and QSystemTrayIcon.isSystemTrayAvailable():
+        qt_app.setQuitOnLastWindowClosed(False)
+    start_tray = bool((app.get_public_settings().get("ui") or {}).get("start_minimized_to_tray", False))
+    if start_tray and win._tray is not None and QSystemTrayIcon.isSystemTrayAvailable():
+        win.hide()
+    else:
+        win.show()
+        win.raise_()
+        win.activateWindow()
     try:
         return qt_app.exec()
     finally:

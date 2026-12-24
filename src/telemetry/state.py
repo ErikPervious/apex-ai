@@ -91,6 +91,7 @@ class TimingState:
     last_lap_time_sec: float | None = None
     best_lap_time_sec: float | None = None
     delta_to_best_sec: float | None = None
+    delta_to_optimal_sec: float | None = None
     delta_to_session_best_sec: float | None = None
     recent_lap_times_sec: list[float] = field(default_factory=list)
 
@@ -121,6 +122,8 @@ class PitState:
     pit_sv_flags: int = 0
     pit_sv_fuel_l: float = 0.0
     pit_sv_tire_compound: int | None = None  # 0=Dry/Soft, 1=Wet/Medium (conforme carro)
+    pit_speed_limit_kph: float | None = None
+    pit_limiter_on: bool = False
 
 
 @dataclass(slots=True)
@@ -374,10 +377,17 @@ class RaceState:
                 "live_lap_delta_to_best_sec": round(self.timing.delta_to_best_sec, 3)
                 if self.timing.delta_to_best_sec is not None
                 else None,
+                "live_lap_delta_to_optimal_sec": round(self.timing.delta_to_optimal_sec, 3)
+                if self.timing.delta_to_optimal_sec is not None
+                else None,
                 "recent_laps_sec": [round(t, 3) for t in self.timing.recent_lap_times_sec[-5:]],
             },
             "pit_and_stint": {
                 "on_pit_road": self.pit.on_pit_road,
+                "pit_speed_limit_kph": round(self.pit.pit_speed_limit_kph, 1)
+                if self.pit.pit_speed_limit_kph is not None
+                else None,
+                "pit_limiter_on": self.pit.pit_limiter_on,
                 "stint_laps": self.pit.stint_laps,
                 "pit_stops": self.pit.pit_stops_count,
                 "fast_repairs": self.pit.fast_repairs_remaining,

@@ -217,6 +217,7 @@ class MockTelemetryClient(TelemetryClient):
         rpm = 5200.0 + (speed_kph % 42.0) * 65.0
 
         delta_best = 0.25 * math.sin(self._sim_elapsed_sec * 0.15) if self._best_lap_time else None
+        delta_opt = (delta_best + 0.18) if delta_best is not None else None
         delta_sess = (delta_best + 0.35) if delta_best is not None else None
 
         rivals: list[RivalInfo] = []
@@ -427,6 +428,7 @@ class MockTelemetryClient(TelemetryClient):
                 last_lap_time_sec=self._last_lap_time,
                 best_lap_time_sec=self._best_lap_time,
                 delta_to_best_sec=delta_best,
+                delta_to_optimal_sec=delta_opt,
                 delta_to_session_best_sec=delta_sess,
                 recent_lap_times_sec=list(self._recent_laps),
             ),
@@ -451,6 +453,8 @@ class MockTelemetryClient(TelemetryClient):
                 pit_sv_flags=self._pit_sv_flags,
                 pit_sv_fuel_l=self._pit_sv_fuel_l,
                 pit_sv_tire_compound=self._pit_sv_tire_compound,
+                pit_speed_limit_kph=60.0,
+                pit_limiter_on=False,
             ),
             inputs=DriverInputState(
                 throttle=max(0.0, min(1.0, 0.5 + 0.5 * math.sin(phase * 3.0 + 0.4))),

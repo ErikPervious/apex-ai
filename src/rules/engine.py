@@ -25,6 +25,7 @@ DEFAULT_ENABLED_RULES: dict[str, bool] = {
     "blue_flag": False,
     "white_flag": False,
     "black_flag": True,
+    "pit_limiter_off": True,
     "corner_coaching": True,
     "rejoin_voice": True,
 }
@@ -86,6 +87,7 @@ class RulesEngine:
         self._abs_samples: deque[bool] = deque(maxlen=self.config.abs_window_ticks)
         self._last_rejoin_status: str = "inactive"
         self._rejoin_active_since: float | None = None
+        self._pit_limiter_warned: bool = False
 
     def set_rule_enabled(self, rule_id: str, enabled: bool) -> None:
         self.config.enabled_rules[rule_id] = bool(enabled)
@@ -110,6 +112,7 @@ class RulesEngine:
         self._abs_samples.clear()
         self._last_rejoin_status = "inactive"
         self._rejoin_active_since = None
+        self._pit_limiter_warned = False
 
     def _emit(self, events: list[RuleEvent], alert_id: str, reason: str) -> None:
         if not self.is_rule_enabled(alert_id):
@@ -252,6 +255,27 @@ class RulesEngine:
         if not blue_gate_open:
             committed_flags.discard("blue")
         self._last_flags = committed_flags
+
+        # Alerta critico se entrar/andar no pit road acima do limite sem limitador ligado
+        pit_limit = state.pit.pit_speed_limit_kph
+        if (
+            state.is_on_track
+            and state.pit.on_pit_road
+            and not state.pit.in_pit_stall
+            and pit_limit is not None
+            and pit_limit > 0
+            and not state.pit.pit_limiter_on
+            and state.speed_kph > (pit_limit + 2.0)
+        ):
+            if not self._pit_limiter_warned:
+                self._pit_limiter_warned = True
+                self._emit(
+                    events,
+                    "pit_limiter_off",
+                    f"Acima do limite no pit ({state.speed_kph:.0f}/{pit_limit:.0f} km/h) sem limitador",
+                )
+        elif not state.pit.on_pit_road or state.pit.pit_limiter_on or state.pit.in_pit_stall:
+            self._pit_limiter_warned = False
 
         if on_track:
             self._abs_samples.append(state.incidents.brake_abs_active)

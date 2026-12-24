@@ -89,7 +89,7 @@ def test_obs_server_routes_state_preview_and_assets(tmp_path: Path) -> None:
             assert local_file.is_file()
             text = local_file.read_text(encoding="utf-8")
             assert "http://127.0.0.1:14747" in text
-            assert "../assets" in text
+            assert "http://127.0.0.1:14747/assets" in text
 
         # Assets: car logo PNG and Google Sans TTF
         st, hdrs, png = _get("http://127.0.0.1:14747/assets/car_logos/Ferrari.png")
@@ -143,7 +143,7 @@ def test_app_toggles_obs_server_and_persists_port(tmp_path: Path) -> None:
 
 def test_sync_local_obs_files_idempotent(tmp_path: Path) -> None:
     paths = sync_local_obs_files(port=4747, target_dir=tmp_path)
-    assert set(paths.keys()) == {"standings", "relative", "inputs", "spotter", "radar"}
+    assert set(paths.keys()) == {"standings", "relative", "inputs", "spotter", "radar", "pit_lane", "delta_bar", "mini_fuel"}
     for p in paths.values():
         assert p.is_file()
 

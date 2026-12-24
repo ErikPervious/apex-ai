@@ -73,8 +73,9 @@ def test_command_router_overlay_stt_variants_and_box_intent() -> None:
     assert acts_ubers[0].name == "set_overlay"
     assert acts_ubers[0].params == {"target": "all", "enabled": False}
 
-    # 3) Alvo desconhecido ("overlay de combustivel" / "overlay de xyz") NUNCA pode ligar/desligar "all"
-    assert CommandRouter.parse_local_actions("liga o overlay de combustivel") == []
+    # 3) "overlay de combustivel" agora mapeia para mini_fuel; alvo desconhecido ("overlay de xyz") NUNCA liga "all"
+    acts_fuel = CommandRouter.parse_local_actions("liga o overlay de combustivel")
+    assert len(acts_fuel) == 1 and acts_fuel[0].params == {"target": "mini_fuel", "enabled": True}
     assert CommandRouter.parse_local_actions("liga o overlay de xyz") == []
 
     # 4) Pedido coletivo/plural explicito continua funcionando

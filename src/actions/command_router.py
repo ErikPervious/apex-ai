@@ -10,13 +10,25 @@ from src.actions.pit_controller import PitController
 from src.telemetry.state import RaceState, decode_pit_service_plan
 
 
-VALID_OVERLAY_IDS = ("standings", "relative", "spotter_rejoin", "inputs", "radar")
+VALID_OVERLAY_IDS = (
+    "standings",
+    "relative",
+    "spotter_rejoin",
+    "inputs",
+    "radar",
+    "pit_lane",
+    "delta_bar",
+    "mini_fuel",
+)
 OVERLAY_LABELS = {
     "standings": "overlay de grid",
     "relative": "overlay de relative",
     "spotter_rejoin": "overlay de spotter e rejoin",
     "inputs": "overlay de inputs",
     "radar": "radar de proximidade",
+    "pit_lane": "overlay de pit lane",
+    "delta_bar": "barra de delta",
+    "mini_fuel": "mini overlay de combustível",
     "all": "todos os overlays",
 }
 
@@ -318,11 +330,39 @@ class CommandRouter:
             targets.append("inputs")
         if any(w in norm for w in ("radar", "proximidade")):
             targets.append("radar")
+        if any(w in norm for w in ("pit lane", "pitlane", "barra de pit", "barra do pit", "limitador")):
+            targets.append("pit_lane")
+        if any(w in norm for w in ("barra de delta", "delta bar")) or (has_overlay_word and "delta" in norm):
+            targets.append("delta_bar")
+        if any(w in norm for w in ("mini combustivel", "overlay de combustivel", "combustivel flutuante", "mini fuel")):
+            targets.append("mini_fuel")
 
         if targets:
             # Evita falso positivo em perguntas sem mencao de overlay/tela quando fala de "volante" ou similar
             if has_overlay_word or any(
-                w in norm for w in ("grid", "standing", "standings", "relative", "relativo", "spotter", "rejoin", "inputs", "pedais", "radar", "proximidade", "tela")
+                w in norm
+                for w in (
+                    "grid",
+                    "standing",
+                    "standings",
+                    "relative",
+                    "relativo",
+                    "spotter",
+                    "rejoin",
+                    "inputs",
+                    "pedais",
+                    "radar",
+                    "proximidade",
+                    "pit lane",
+                    "pitlane",
+                    "barra de pit",
+                    "barra do pit",
+                    "barra de delta",
+                    "delta bar",
+                    "mini combustivel",
+                    "mini fuel",
+                    "tela",
+                )
             ):
                 return [CommandAction("set_overlay", {"target": t, "enabled": enabled}) for t in targets]
             return []

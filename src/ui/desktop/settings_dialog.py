@@ -50,6 +50,7 @@ RULE_LABELS: dict[str, str] = {
     "blue_flag": "Bandeira azul (iRacing já fala)",
     "white_flag": "Última volta (iRacing já fala)",
     "black_flag": "Bandeira preta",
+    "pit_limiter_off": "Limitador de box desligado",
     "corner_coaching": "Coach de curvas (só desvios/ganhos)",
     "rejoin_voice": "Assistente de retorno à pista (Rejoin voz)",
 }
@@ -260,6 +261,9 @@ class SettingsDialog(QDialog):
             ("spotter_rejoin", "Spotter Visual + Rejoin Helper (bo2)"),
             ("inputs", "Inputs Telemetry 60 Hz (Pedais + Volante)"),
             ("radar", "Radar de Proximidade (Centro · Forza Style)"),
+            ("pit_lane", "Pit Lane Bar (Velocidade + Limite + Reparos)"),
+            ("delta_bar", "Delta Bar F1 (Melhor + Ótimo)"),
+            ("mini_fuel", "Mini Combustível (Tanque + Margem + Box)"),
         )
         for idx, (oid, label) in enumerate(ov_specs):
             cb = QCheckBox(label)
@@ -268,9 +272,51 @@ class SettingsDialog(QDialog):
             ov_grid.addWidget(cb, idx // 2, idx % 2)
         lay.addLayout(ov_grid)
 
+        # Customizador global dos overlays (escala, opacidade, linhas do grid/relative)
+        cust_grid = QGridLayout()
+        cust_grid.setSpacing(8)
+        cust_grid.addWidget(self._lbl("Escala dos overlays (0.75× – 1.50×):"), 0, 0)
+        self.sp_ov_scale = QDoubleSpinBox()
+        self.sp_ov_scale.setRange(0.75, 1.50)
+        self.sp_ov_scale.setSingleStep(0.05)
+        self.sp_ov_scale.setDecimals(2)
+        self.sp_ov_scale.setValue(float(ov_cfg.get("scale", 1.0)))
+        cust_grid.addWidget(self.sp_ov_scale, 0, 1)
+
+        cust_grid.addWidget(self._lbl("Opacidade geral (0.35 – 1.00):"), 0, 2)
+        self.sp_ov_opacity = QDoubleSpinBox()
+        self.sp_ov_opacity.setRange(0.35, 1.00)
+        self.sp_ov_opacity.setSingleStep(0.05)
+        self.sp_ov_opacity.setDecimals(2)
+        self.sp_ov_opacity.setValue(float(ov_cfg.get("opacity", 0.95)))
+        cust_grid.addWidget(self.sp_ov_opacity, 0, 3)
+
+        cust_grid.addWidget(self._lbl("Linhas no Standings (6–20):"), 1, 0)
+        self.sp_st_rows = QSpinBox()
+        self.sp_st_rows.setRange(6, 20)
+        self.sp_st_rows.setValue(int(ov_cfg.get("standings_rows", 10)))
+        cust_grid.addWidget(self.sp_st_rows, 1, 1)
+
+        cust_grid.addWidget(self._lbl("Carros por lado no Relative (2–6):"), 1, 2)
+        self.sp_rel_side = QSpinBox()
+        self.sp_rel_side.setRange(2, 6)
+        self.sp_rel_side.setValue(int(ov_cfg.get("relative_each_side", 4)))
+        cust_grid.addWidget(self.sp_rel_side, 1, 3)
+        lay.addLayout(cust_grid)
+
         self.chk_ov_unlock = QCheckBox("Destravar Overlays para arrastar posição no Monitor 1 (quando travado é click-through)")
         self.chk_ov_unlock.setChecked(not bool(ov_cfg.get("locked", True)))
         lay.addWidget(self.chk_ov_unlock)
+
+        lay.addWidget(self._sec("MODO 1 MONITOR / BANDEJA DO SISTEMA (SYSTEM TRAY)"))
+        ui_cfg = cfg.get("ui") or {}
+        self.chk_min_tray = QCheckBox("Minimizar para a bandeja ao fechar a janela (mantém voz e overlays ativos)")
+        self.chk_min_tray.setChecked(bool(ui_cfg.get("minimize_to_tray", False)))
+        lay.addWidget(self.chk_min_tray)
+
+        self.chk_start_tray = QCheckBox("Iniciar direto na bandeja do sistema (ideal para quem usa apenas 1 monitor)")
+        self.chk_start_tray.setChecked(bool(ui_cfg.get("start_minimized_to_tray", False)))
+        lay.addWidget(self.chk_start_tray)
 
         lay.addWidget(self._sec("OBS STUDIO — BROWSER SOURCE (OVERLAYS TRANSPARENTES NA LIVE)"))
         obs_cfg = cfg.get("obs") or {}
@@ -533,7 +579,15 @@ class SettingsDialog(QDialog):
             },
             "overlays": {
                 "locked": not self.chk_ov_unlock.isChecked(),
+                "scale": round(self.sp_ov_scale.value(), 2),
+                "opacity": round(self.sp_ov_opacity.value(), 2),
+                "standings_rows": int(self.sp_st_rows.value()),
+                "relative_each_side": int(self.sp_rel_side.value()),
                 **{oid: {"enabled": cb.isChecked()} for oid, cb in self._ov_checks.items()},
+            },
+            "ui": {
+                "minimize_to_tray": self.chk_min_tray.isChecked(),
+                "start_minimized_to_tray": self.chk_start_tray.isChecked(),
             },
             "obs": {
                 "enabled": self.chk_obs.isChecked(),

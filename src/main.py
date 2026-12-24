@@ -127,6 +127,7 @@ class RaceEngineerApp:
             min_baseline_laps=int(coach_cfg.get("min_baseline_laps", 2)),
         )
 
+        self._settings_lock = threading.Lock()
         self.strategist = RaceStrategist(
             model=str(ai_cfg.get("text_model", "gemini-3.5-flash-lite")),
             audio_player=self.audio,
@@ -134,7 +135,7 @@ class RaceEngineerApp:
             lap_analyzer=self.lap_analyzer,
             session_store=self.session_store,
             overlay_handler=self._apply_overlay_action,
-            overlay_state_getter=lambda: dict(self.settings.get("overlays") or {}),
+            overlay_state_getter=self._get_overlays_snapshot,
             max_history_turns=int(ai_cfg.get("history_turns", 6)),
         )
 
@@ -185,6 +186,13 @@ class RaceEngineerApp:
             _, radio_path = self.lap_analyzer.ensure_session_files(state)
             return radio_path
         return self._fallback_radio_log
+
+    def _get_overlays_snapshot(self) -> dict[str, Any]:
+        with self._settings_lock:
+            raw = self.settings.get("overlays")
+            if not isinstance(raw, dict):
+                return {}
+            return {k: (dict(v) if isinstance(v, dict) else v) for k, v in raw.items()}
 
     def _apply_overlay_action(self, ov_patch: dict[str, Any]) -> None:
         self.apply_settings_update({"overlays": ov_patch, "_silent": True})
@@ -281,7 +289,7 @@ class RaceEngineerApp:
             "alerts": {
                 "rules": dict(self.rules.config.enabled_rules),
             },
-            "overlays": dict(ov_raw),
+            "overlays": self._get_overlays_snapshot(),
             "obs": {
                 "enabled": self._obs_enabled,
                 "running": self.obs_server.is_running,
@@ -289,6 +297,8 @@ class RaceEngineerApp:
             },
             "ui": {
                 "show_discord_card": bool((self.settings.get("ui") or {}).get("show_discord_card", True)),
+                "minimize_to_tray": bool((self.settings.get("ui") or {}).get("minimize_to_tray", False)),
+                "start_minimized_to_tray": bool((self.settings.get("ui") or {}).get("start_minimized_to_tray", False)),
             },
             "ai": {
                 "configured": self.strategist.is_configured,
@@ -346,17 +356,20 @@ class RaceEngineerApp:
 
         overlays_patch = patch.get("overlays")
         if isinstance(overlays_patch, dict):
-            ov_cfg = self.settings.setdefault("overlays", {})
-            for key, val in overlays_patch.items():
-                if isinstance(val, dict) and isinstance(ov_cfg.get(key), dict):
-                    ov_cfg[key].update(val)
-                else:
-                    ov_cfg[key] = val
-            for cb in list(self._overlay_callbacks):
-                try:
-                    cb(dict(ov_cfg))
-                except Exception:
-                    pass
+            with self._settings_lock:
+                ov_cfg = self.settings.setdefault("overlays", {})
+                for key, val in overlays_patch.items():
+                    if isinstance(val, dict) and isinstance(ov_cfg.get(key), dict):
+                        ov_cfg[key].update(val)
+                    else:
+                        ov_cfg[key] = val
+                ov_snapshot = {k: (dict(v) if isinstance(v, dict) else v) for k, v in ov_cfg.items()}
+            if not patch.get("_skip_overlay_callbacks"):
+                for cb in list(self._overlay_callbacks):
+                    try:
+                        cb(ov_snapshot)
+                    except Exception:
+                        pass
 
         obs_patch = patch.get("obs")
         if isinstance(obs_patch, dict):
@@ -380,6 +393,10 @@ class RaceEngineerApp:
             ui_cfg = self.settings.setdefault("ui", {})
             if "show_discord_card" in ui_patch:
                 ui_cfg["show_discord_card"] = bool(ui_patch["show_discord_card"])
+            if "minimize_to_tray" in ui_patch:
+                ui_cfg["minimize_to_tray"] = bool(ui_patch["minimize_to_tray"])
+            if "start_minimized_to_tray" in ui_patch:
+                ui_cfg["start_minimized_to_tray"] = bool(ui_patch["start_minimized_to_tray"])
 
         ai_patch = patch.get("ai")
         if isinstance(ai_patch, dict) and "api_key" in ai_patch:

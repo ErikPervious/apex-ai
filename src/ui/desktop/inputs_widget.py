@@ -29,7 +29,7 @@ class InputsTelemetryWidget(QWidget):
         self._clutch: float = 0.0
         self._abs_active: bool = False
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(360 if embedded else 500, 88 if embedded else 108)
+        self.setMinimumSize(280 if embedded else 380, 72 if embedded else 84)
 
     def clear(self) -> None:
         self._samples.clear()

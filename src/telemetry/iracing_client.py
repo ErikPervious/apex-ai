@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+import math
 import re
 import time
 from typing import Any
@@ -91,6 +92,7 @@ class IRacingClient(TelemetryClient):
         self._incident_limit: int | None = None
         self._fuel_max_l: float | None = None
         self._pit_speed_limit_kph: float | None = None
+        self._track_rubber_state: str | None = None
         self._rpm_redline: float = 8200.0
         self._rpm_shift: float = 7600.0
         self._start_pos_by_idx: dict[int, int] = {}
@@ -166,6 +168,7 @@ class IRacingClient(TelemetryClient):
         self._last_session_info_update = -1
         self._last_session_num = -1
         self._pit_speed_limit_kph = None
+        self._track_rubber_state = None
         self._drivers_by_idx.clear()
         self._start_pos_by_idx.clear()
         self._car_stint_laps.clear()
@@ -213,6 +216,8 @@ class IRacingClient(TelemetryClient):
             self._last_lap_seen = -1
             self._last_player_dist_pct = 0.0
             self._stint_laps = 0
+            self._pit_stops_count = 0
+            self._lap_fuel_history.clear()
             self._lap_start_fuel_l = None
         self._last_session_num = session_num
 
@@ -222,6 +227,8 @@ class IRacingClient(TelemetryClient):
 
         self._track_name = str(weekend_info.get("TrackDisplayName") or weekend_info.get("TrackName") or "Unknown")
         self._pit_speed_limit_kph = parse_pit_speed_limit_kph(weekend_info.get("TrackPitSpeedLimit"))
+        raw_rubber = (weekend_info.get("WeekendOptions") or {}).get("TrackRubberState") or None
+        self._track_rubber_state = str(raw_rubber).strip() if raw_rubber else None
 
         subsession_id = int(weekend_info.get("SubSessionID") or 0)
         official_flag = int(weekend_info.get("Official") or 0)
@@ -292,6 +299,9 @@ class IRacingClient(TelemetryClient):
         if 0 <= session_num < len(sessions):
             cur_sess = sessions[session_num]
             self._session_type = str(cur_sess.get("SessionType") or "Unknown")
+            sess_rubber = cur_sess.get("SessionTrackRubberState")
+            if sess_rubber:
+                self._track_rubber_state = str(sess_rubber).strip()
             grid_list = cur_sess.get("ResultsPositions") or []
             if grid_list and not self._start_pos_by_idx:
                 for row in grid_list:
@@ -747,10 +757,46 @@ class IRacingClient(TelemetryClient):
             water_temp_c=_opt_float("WaterTemp", min_val=5.0, max_val=200.0),
             oil_temp_c=_opt_float("OilTemp", min_val=5.0, max_val=220.0),
             brake_bias_pct=_opt_float("dcBrakeBias", min_val=1.0, max_val=99.0),
+            tc_level=_opt_float("dcTractionControl", min_val=-0.1, max_val=50.0),
+            tc2_level=_opt_float("dcTractionControl2", min_val=-0.1, max_val=50.0),
+            abs_level=_opt_float("dcABS", min_val=-0.1, max_val=50.0),
+            ers_battery_pct=(
+                round(max(0.0, min(100.0, float(ers_raw) * 100.0)), 1)
+                if isinstance((ers_raw := self._get("EnergyERSBatteryPct")), (int, float)) and 0.0 <= float(ers_raw) <= 1.05
+                else None
+            ),
+            drs_status=(
+                int(float(drs_raw))
+                if isinstance((drs_raw := self._get("DRS_Status")), (int, float))
+                and math.isfinite(float(drs_raw))
+                and int(float(drs_raw)) >= 0
+                else None
+            ),
+            p2p_remaining=(
+                int(float(p2p_raw))
+                if isinstance((p2p_raw := self._get("P2P_Count")), (int, float))
+                and math.isfinite(float(p2p_raw))
+                and int(float(p2p_raw)) >= 0
+                else None
+            ),
+            p2p_active=(
+                isinstance((p2p_st := self._get("P2P_Status", 0)), (int, float, bool))
+                and math.isfinite(float(p2p_st))
+                and int(float(p2p_st)) > 0
+            ),
             pit_repair_left_sec=max(0.0, float(self._get("PitRepairLeft", 0.0))),
             pit_opt_repair_left_sec=max(0.0, float(self._get("PitOptRepairLeft", 0.0))),
             engine_warnings=raw_eng_warn,
             engine_warning_labels=decode_engine_warnings(raw_eng_warn),
+        )
+        wind_mps = _opt_float("WindVel", min_val=-0.1, max_val=80.0)
+        wind_rad = _opt_float("WindDir", min_val=-10.0, max_val=10.0)
+        wind_deg = round((math.degrees(wind_rad) % 360.0), 1) if wind_rad is not None else None
+        raw_skies = self._get("Skies")
+        skies_label = (
+            {0: "Céu limpo", 1: "Parcialmente nublado", 2: "Nublado", 3: "Encoberto"}.get(int(float(raw_skies)))
+            if isinstance(raw_skies, (int, float)) and math.isfinite(float(raw_skies))
+            else None
         )
         tires = TiresState(
             fl=tire_fl,
@@ -826,6 +872,10 @@ class IRacingClient(TelemetryClient):
                 air_temp_c=float(self._get("AirTemp", 0.0)),
                 track_wetness=TrackWetness.from_raw(self._get("TrackWetness")),
                 precipitation_pct=float(self._get("Precipitation", 0.0)) * 100.0,
+                wind_vel_kph=round(wind_mps * 3.6, 1) if wind_mps is not None else None,
+                wind_dir_deg=wind_deg,
+                track_rubber_state=self._track_rubber_state,
+                skies_label=skies_label,
             ),
             pit=PitState(
                 on_pit_road=on_pit_road,

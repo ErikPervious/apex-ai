@@ -318,6 +318,29 @@ class SettingsDialog(QDialog):
         self.chk_start_tray.setChecked(bool(ui_cfg.get("start_minimized_to_tray", False)))
         lay.addWidget(self.chk_start_tray)
 
+        lay.addWidget(self._sec("AUTO-FUEL INTELIGENTE (BOX AUTOMÁTICO PELA SDK OFICIAL)"))
+        af_cfg = cfg.get("auto_fuel") or {}
+        self.chk_af_enabled = QCheckBox("Calcular e enviar combustível automaticamente no box (pausa se você ajustar manualmente)")
+        self.chk_af_enabled.setChecked(bool(af_cfg.get("enabled", False)))
+        lay.addWidget(self.chk_af_enabled)
+
+        af_row = QHBoxLayout()
+        af_row.setSpacing(8)
+        af_row.addWidget(self._lbl("Margem de segurança (voltas):"))
+        self.sp_af_margin = QDoubleSpinBox()
+        self.sp_af_margin.setRange(0.0, 5.0)
+        self.sp_af_margin.setSingleStep(0.1)
+        self.sp_af_margin.setDecimals(1)
+        self.sp_af_margin.setValue(float(af_cfg.get("safety_margin_laps", 0.7)))
+        af_row.addWidget(self.sp_af_margin)
+        af_row.addWidget(self._lbl("Gatilho:"))
+        self.cb_af_mode = QComboBox()
+        self.cb_af_mode.addItem("Ao entrar no pit road (Recomendado)", "on_pit_entry")
+        self.cb_af_mode.addItem("Contínuo (atualiza a cada volta)", "continuous")
+        self._select_combo(self.cb_af_mode, af_cfg.get("trigger_mode", "on_pit_entry"))
+        af_row.addWidget(self.cb_af_mode, 1)
+        lay.addLayout(af_row)
+
         lay.addWidget(self._sec("OBS STUDIO — BROWSER SOURCE (OVERLAYS TRANSPARENTES NA LIVE)"))
         obs_cfg = cfg.get("obs") or {}
         obs_port = int(obs_cfg.get("port", 4747))
@@ -588,6 +611,11 @@ class SettingsDialog(QDialog):
             "ui": {
                 "minimize_to_tray": self.chk_min_tray.isChecked(),
                 "start_minimized_to_tray": self.chk_start_tray.isChecked(),
+            },
+            "auto_fuel": {
+                "enabled": self.chk_af_enabled.isChecked(),
+                "safety_margin_laps": round(self.sp_af_margin.value(), 1),
+                "trigger_mode": self.cb_af_mode.currentData(),
             },
             "obs": {
                 "enabled": self.chk_obs.isChecked(),

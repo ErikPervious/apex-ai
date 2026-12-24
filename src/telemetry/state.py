@@ -110,6 +110,10 @@ class TrackWeatherState:
     air_temp_c: float = 0.0
     track_wetness: TrackWetness = TrackWetness.UNKNOWN
     precipitation_pct: float = 0.0
+    wind_vel_kph: float | None = None
+    wind_dir_deg: float | None = None
+    track_rubber_state: str | None = None
+    skies_label: str | None = None
 
 
 @dataclass(slots=True)
@@ -143,6 +147,13 @@ class CarDiagnosticsState:
     water_temp_c: float | None = None
     oil_temp_c: float | None = None
     brake_bias_pct: float | None = None
+    tc_level: float | None = None
+    tc2_level: float | None = None
+    abs_level: float | None = None
+    ers_battery_pct: float | None = None
+    drs_status: int | None = None
+    p2p_remaining: int | None = None
+    p2p_active: bool = False
     pit_repair_left_sec: float = 0.0
     pit_opt_repair_left_sec: float = 0.0
     engine_warnings: int = 0
@@ -416,6 +427,13 @@ class RaceState:
                 "water_temp_c": round(self.diagnostics.water_temp_c, 1) if self.diagnostics.water_temp_c is not None else None,
                 "oil_temp_c": round(self.diagnostics.oil_temp_c, 1) if self.diagnostics.oil_temp_c is not None else None,
                 "brake_bias_pct": round(self.diagnostics.brake_bias_pct, 2) if self.diagnostics.brake_bias_pct is not None else None,
+                "tc_level": self.diagnostics.tc_level,
+                "tc2_level": self.diagnostics.tc2_level,
+                "abs_level": self.diagnostics.abs_level,
+                "ers_battery_pct": round(self.diagnostics.ers_battery_pct, 1) if self.diagnostics.ers_battery_pct is not None else None,
+                "drs_status": self.diagnostics.drs_status,
+                "p2p_remaining": self.diagnostics.p2p_remaining,
+                "p2p_active": self.diagnostics.p2p_active,
                 "repair_mandatory_sec": round(self.diagnostics.pit_repair_left_sec, 1),
                 "repair_optional_sec": round(self.diagnostics.pit_opt_repair_left_sec, 1),
                 "warnings": self.diagnostics.engine_warning_labels,
@@ -425,6 +443,10 @@ class RaceState:
                 "air_temp_c": round(self.weather.air_temp_c, 1),
                 "wetness": self.weather.track_wetness.label_pt,
                 "precip_pct": round(self.weather.precipitation_pct, 1),
+                "wind_vel_kph": round(self.weather.wind_vel_kph, 1) if self.weather.wind_vel_kph is not None else None,
+                "wind_dir_deg": round(self.weather.wind_dir_deg, 0) if self.weather.wind_dir_deg is not None else None,
+                "track_rubber_state": self.weather.track_rubber_state,
+                "skies": self.weather.skies_label,
             },
             "rival_ahead": _fmt_rival(self.rival_ahead),
             "rival_behind": _fmt_rival(self.rival_behind),

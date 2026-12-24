@@ -14,6 +14,7 @@ from typing import Any
 from dotenv import load_dotenv
 import yaml
 
+from src.actions.auto_fuel import AutoFuelConfig, AutoFuelController
 from src.actions.pit_controller import PitController
 from src.ai.env_config import save_gemini_api_key
 from src.ai.strategist import RaceStrategist
@@ -116,6 +117,17 @@ class RaceEngineerApp:
             audio_player=self.audio,
         )
 
+        af_cfg = settings.get("auto_fuel") if isinstance(settings.get("auto_fuel"), dict) else {}
+        af_mode = str(af_cfg.get("trigger_mode", "on_pit_entry"))
+        self.auto_fuel = AutoFuelController(
+            pit_controller=self.pit,
+            config=AutoFuelConfig(
+                enabled=bool(af_cfg.get("enabled", False)),
+                safety_margin_laps=float(af_cfg.get("safety_margin_laps", 0.7)),
+                trigger_mode=af_mode if af_mode in ("on_pit_entry", "continuous") else "on_pit_entry",  # type: ignore[arg-type]
+            ),
+        )
+
         coach_cfg = settings.get("coaching", {})
         self.lap_analyzer = LapCornerAnalyzer(
             output_dir=data_root / "data" / "sessions",
@@ -127,7 +139,7 @@ class RaceEngineerApp:
             min_baseline_laps=int(coach_cfg.get("min_baseline_laps", 2)),
         )
 
-        self._settings_lock = threading.Lock()
+        self._settings_lock = threading.RLock()
         self.strategist = RaceStrategist(
             model=str(ai_cfg.get("text_model", "gemini-3.5-flash-lite")),
             audio_player=self.audio,
@@ -271,7 +283,9 @@ class RaceEngineerApp:
             pass
 
     def get_public_settings(self) -> dict[str, Any]:
-        ov_raw = self.settings.get("overlays") if isinstance(self.settings.get("overlays"), dict) else {}
+        with self._settings_lock:
+            ui_raw = dict(self.settings.get("ui") or {})
+            ov_snap = self._get_overlays_snapshot()
         return {
             "voice": {
                 "enabled": bool(self.voice and self.voice.is_running),
@@ -289,16 +303,22 @@ class RaceEngineerApp:
             "alerts": {
                 "rules": dict(self.rules.config.enabled_rules),
             },
-            "overlays": self._get_overlays_snapshot(),
+            "overlays": ov_snap,
             "obs": {
                 "enabled": self._obs_enabled,
                 "running": self.obs_server.is_running,
                 "port": self.obs_server.port,
             },
             "ui": {
-                "show_discord_card": bool((self.settings.get("ui") or {}).get("show_discord_card", True)),
-                "minimize_to_tray": bool((self.settings.get("ui") or {}).get("minimize_to_tray", False)),
-                "start_minimized_to_tray": bool((self.settings.get("ui") or {}).get("start_minimized_to_tray", False)),
+                "show_discord_card": bool(ui_raw.get("show_discord_card", True)),
+                "minimize_to_tray": bool(ui_raw.get("minimize_to_tray", False)),
+                "start_minimized_to_tray": bool(ui_raw.get("start_minimized_to_tray", False)),
+            },
+            "auto_fuel": {
+                "enabled": self.auto_fuel.config.enabled,
+                "safety_margin_laps": self.auto_fuel.config.safety_margin_laps,
+                "trigger_mode": self.auto_fuel.config.trigger_mode,
+                "manual_override": self.auto_fuel.manual_override_active,
             },
             "ai": {
                 "configured": self.strategist.is_configured,
@@ -309,54 +329,58 @@ class RaceEngineerApp:
 
     def apply_settings_update(self, patch: dict[str, Any]) -> dict[str, Any]:
         """Aplica alteracoes vindas das Configuracoes ao vivo e salva em config/settings.yaml."""
-        rules_patch = patch.get("alerts", {}).get("rules")
-        if isinstance(rules_patch, dict):
-            for rule_id, enabled in rules_patch.items():
-                self.rules.set_rule_enabled(rule_id, bool(enabled))
-            self.lap_analyzer.enabled = self.rules.is_rule_enabled("corner_coaching")
-            self.settings.setdefault("alerts", {})["rules"] = dict(self.rules.config.enabled_rules)
+        ov_snapshot: dict[str, Any] | None = None
+        yaml_text: str | None = None
+        ai_feed_msg: tuple[str, str] | None = None
 
-        audio_patch = patch.get("audio", {})
-        if "radio_filter" in audio_patch:
-            self.audio.radio_filter = bool(audio_patch["radio_filter"])
-            self.settings.setdefault("audio", {})["radio_filter"] = self.audio.radio_filter
-        if "output_device" in audio_patch:
-            self.audio.output_device = audio_patch["output_device"]
-            self.settings.setdefault("audio", {})["output_device"] = self.audio.output_device
-        if "edge_rate" in audio_patch and isinstance(self.tts, EdgeTTSClient):
-            rate_str = str(audio_patch["edge_rate"]).strip()
-            if rate_str:
-                self.tts.rate = rate_str
-                self.settings.setdefault("audio", {})["edge_rate"] = rate_str
+        with self._settings_lock:
+            rules_patch = patch.get("alerts", {}).get("rules")
+            if isinstance(rules_patch, dict):
+                for rule_id, enabled in rules_patch.items():
+                    self.rules.set_rule_enabled(rule_id, bool(enabled))
+                self.lap_analyzer.enabled = self.rules.is_rule_enabled("corner_coaching")
+                self.settings.setdefault("alerts", {})["rules"] = dict(self.rules.config.enabled_rules)
 
-        voice_patch = patch.get("voice", {})
-        if self.voice is not None and voice_patch:
-            self.voice.update_config(
-                wake_words=voice_patch.get("wake_words"),
-                energy_threshold=voice_patch.get("energy_threshold"),
-                mic_device=voice_patch.get("mic_device", ...),
-                mode=voice_patch.get("mode"),
-            )
-            if "ptt_binding" in voice_patch:
-                self.ptt.set_binding(voice_patch.get("ptt_binding"))
-            if "enabled" in voice_patch:
-                want_on = bool(voice_patch["enabled"])
-                if want_on and not self.voice.is_running:
-                    self.voice.start()
-                elif not want_on and self.voice.is_running:
-                    self.voice.stop()
-            self._sync_ptt_running()
-            v_cfg = self.settings.setdefault("voice", {})
-            v_cfg["enabled"] = self.voice.is_running
-            v_cfg["mode"] = self.voice.mode
-            v_cfg["ptt_binding"] = self.ptt.binding
-            v_cfg["wake_words"] = list(self.voice.wake_words)
-            v_cfg["mic_device"] = self.voice.mic_device
-            v_cfg["energy_threshold"] = self.voice.energy_threshold
+            audio_patch = patch.get("audio", {})
+            if "radio_filter" in audio_patch:
+                self.audio.radio_filter = bool(audio_patch["radio_filter"])
+                self.settings.setdefault("audio", {})["radio_filter"] = self.audio.radio_filter
+            if "output_device" in audio_patch:
+                self.audio.output_device = audio_patch["output_device"]
+                self.settings.setdefault("audio", {})["output_device"] = self.audio.output_device
+            if "edge_rate" in audio_patch and isinstance(self.tts, EdgeTTSClient):
+                rate_str = str(audio_patch["edge_rate"]).strip()
+                if rate_str:
+                    self.tts.rate = rate_str
+                    self.settings.setdefault("audio", {})["edge_rate"] = rate_str
 
-        overlays_patch = patch.get("overlays")
-        if isinstance(overlays_patch, dict):
-            with self._settings_lock:
+            voice_patch = patch.get("voice", {})
+            if self.voice is not None and voice_patch:
+                self.voice.update_config(
+                    wake_words=voice_patch.get("wake_words"),
+                    energy_threshold=voice_patch.get("energy_threshold"),
+                    mic_device=voice_patch.get("mic_device", ...),
+                    mode=voice_patch.get("mode"),
+                )
+                if "ptt_binding" in voice_patch:
+                    self.ptt.set_binding(voice_patch.get("ptt_binding"))
+                if "enabled" in voice_patch:
+                    want_on = bool(voice_patch["enabled"])
+                    if want_on and not self.voice.is_running:
+                        self.voice.start()
+                    elif not want_on and self.voice.is_running:
+                        self.voice.stop()
+                self._sync_ptt_running()
+                v_cfg = self.settings.setdefault("voice", {})
+                v_cfg["enabled"] = self.voice.is_running
+                v_cfg["mode"] = self.voice.mode
+                v_cfg["ptt_binding"] = self.ptt.binding
+                v_cfg["wake_words"] = list(self.voice.wake_words)
+                v_cfg["mic_device"] = self.voice.mic_device
+                v_cfg["energy_threshold"] = self.voice.energy_threshold
+
+            overlays_patch = patch.get("overlays")
+            if isinstance(overlays_patch, dict):
                 ov_cfg = self.settings.setdefault("overlays", {})
                 for key, val in overlays_patch.items():
                     if isinstance(val, dict) and isinstance(ov_cfg.get(key), dict):
@@ -364,57 +388,85 @@ class RaceEngineerApp:
                     else:
                         ov_cfg[key] = val
                 ov_snapshot = {k: (dict(v) if isinstance(v, dict) else v) for k, v in ov_cfg.items()}
-            if not patch.get("_skip_overlay_callbacks"):
-                for cb in list(self._overlay_callbacks):
-                    try:
-                        cb(ov_snapshot)
-                    except Exception:
-                        pass
 
-        obs_patch = patch.get("obs")
-        if isinstance(obs_patch, dict):
-            want_obs = bool(obs_patch.get("enabled", self._obs_enabled))
-            new_port = int(obs_patch.get("port", self.obs_server.port))
-            port_changed = new_port != self.obs_server.port
-            if port_changed and self.obs_server.is_running:
-                self.obs_server.stop()
-            self.obs_server.port = new_port
-            self._obs_enabled = want_obs
-            if want_obs and not self.obs_server.is_running:
-                self.obs_server.start()
-            elif not want_obs and self.obs_server.is_running:
-                self.obs_server.stop()
-            obs_cfg = self.settings.setdefault("obs", {})
-            obs_cfg["enabled"] = self._obs_enabled
-            obs_cfg["port"] = self.obs_server.port
+            obs_patch = patch.get("obs")
+            if isinstance(obs_patch, dict):
+                want_obs = bool(obs_patch.get("enabled", self._obs_enabled))
+                new_port = int(obs_patch.get("port", self.obs_server.port))
+                port_changed = new_port != self.obs_server.port
+                if port_changed and self.obs_server.is_running:
+                    self.obs_server.stop()
+                self.obs_server.port = new_port
+                self._obs_enabled = want_obs
+                if want_obs and not self.obs_server.is_running:
+                    self.obs_server.start()
+                elif not want_obs and self.obs_server.is_running:
+                    self.obs_server.stop()
+                obs_cfg = self.settings.setdefault("obs", {})
+                obs_cfg["enabled"] = self._obs_enabled
+                obs_cfg["port"] = self.obs_server.port
 
-        ui_patch = patch.get("ui")
-        if isinstance(ui_patch, dict):
-            ui_cfg = self.settings.setdefault("ui", {})
-            if "show_discord_card" in ui_patch:
-                ui_cfg["show_discord_card"] = bool(ui_patch["show_discord_card"])
-            if "minimize_to_tray" in ui_patch:
-                ui_cfg["minimize_to_tray"] = bool(ui_patch["minimize_to_tray"])
-            if "start_minimized_to_tray" in ui_patch:
-                ui_cfg["start_minimized_to_tray"] = bool(ui_patch["start_minimized_to_tray"])
+            ui_patch = patch.get("ui")
+            if isinstance(ui_patch, dict):
+                ui_cfg = self.settings.setdefault("ui", {})
+                if "show_discord_card" in ui_patch:
+                    ui_cfg["show_discord_card"] = bool(ui_patch["show_discord_card"])
+                if "minimize_to_tray" in ui_patch:
+                    ui_cfg["minimize_to_tray"] = bool(ui_patch["minimize_to_tray"])
+                if "start_minimized_to_tray" in ui_patch:
+                    ui_cfg["start_minimized_to_tray"] = bool(ui_patch["start_minimized_to_tray"])
 
-        ai_patch = patch.get("ai")
-        if isinstance(ai_patch, dict) and "api_key" in ai_patch:
-            clean_key = save_gemini_api_key(str(ai_patch.get("api_key") or ""), self.env_path)
-            ai_active = self.strategist.set_api_key(clean_key)
-            if not patch.get("_silent"):
-                if ai_active:
-                    self._add_feed("pit", "IA GEMINI", "Chave API Gemini salva no .env — engenheiro IA ativado!")
-                    self.add_race_control_event("IA GEMINI ATIVADA")
-                else:
-                    self._add_feed("pit", "IA GEMINI", "Chave API removida — operando em modo offline (comandos locais ativos).")
-                    self.add_race_control_event("IA EM MODO OFFLINE")
+            af_patch = patch.get("auto_fuel")
+            if isinstance(af_patch, dict):
+                updated_af = self.auto_fuel.update_config(
+                    enabled=af_patch.get("enabled"),
+                    safety_margin_laps=af_patch.get("safety_margin_laps"),
+                    trigger_mode=af_patch.get("trigger_mode"),
+                )
+                af_cfg = self.settings.setdefault("auto_fuel", {})
+                af_cfg["enabled"] = updated_af.enabled
+                af_cfg["safety_margin_laps"] = updated_af.safety_margin_laps
+                af_cfg["trigger_mode"] = updated_af.trigger_mode
 
-        try:
-            with self.config_path.open("w", encoding="utf-8") as fh:
-                yaml.safe_dump(self.settings, fh, sort_keys=False, allow_unicode=True)
-        except Exception as exc:
-            print(f"[AVISO] Falha ao salvar {self.config_path}: {exc}")
+            ai_patch = patch.get("ai")
+            if isinstance(ai_patch, dict) and "api_key" in ai_patch:
+                clean_key = save_gemini_api_key(str(ai_patch.get("api_key") or ""), self.env_path)
+                ai_active = self.strategist.set_api_key(clean_key)
+                if not patch.get("_silent"):
+                    if ai_active:
+                        ai_feed_msg = (
+                            "Chave API Gemini salva no .env — engenheiro IA ativado!",
+                            "IA GEMINI ATIVADA",
+                        )
+                    else:
+                        ai_feed_msg = (
+                            "Chave API removida — operando em modo offline (comandos locais ativos).",
+                            "IA EM MODO OFFLINE",
+                        )
+
+            try:
+                yaml_text = yaml.safe_dump(self.settings, sort_keys=False, allow_unicode=True)
+            except Exception as exc:
+                print(f"[AVISO] Falha ao serializar {self.config_path}: {exc}")
+
+        if ov_snapshot is not None and not patch.get("_skip_overlay_callbacks"):
+            for cb in list(self._overlay_callbacks):
+                try:
+                    cb(ov_snapshot)
+                except Exception:
+                    pass
+
+        if ai_feed_msg is not None:
+            self._add_feed("pit", "IA GEMINI", ai_feed_msg[0])
+            self.add_race_control_event(ai_feed_msg[1])
+
+        if yaml_text is not None:
+            try:
+                tmp_cfg = self.config_path.with_suffix(self.config_path.suffix + ".tmp")
+                tmp_cfg.write_text(yaml_text, encoding="utf-8")
+                os.replace(tmp_cfg, self.config_path)
+            except Exception as exc:
+                print(f"[AVISO] Falha ao salvar {self.config_path}: {exc}")
 
         if not patch.get("_silent"):
             self._add_feed("pit", "CONFIG", "Configurações atualizadas e salvas.")
@@ -476,12 +528,14 @@ class RaceEngineerApp:
             if state.connected and not was_connected:
                 was_connected = True
                 self.rules.reset()
+                self.auto_fuel.reset()
                 self.strategist.clear_history()
                 self.add_race_control_event(f"SIMULADOR CONECTADO · {state.track_name.upper()}")
             elif not state.connected and was_connected:
                 was_connected = False
                 last_session_key = None
                 self.rules.reset()
+                self.auto_fuel.reset()
                 self.lap_analyzer.reset()
                 self.strategist.clear_history()
                 self.add_race_control_event("SIMULADOR ENCERRADO · AGUARDANDO PRÓXIMA SESSÃO")
@@ -490,8 +544,14 @@ class RaceEngineerApp:
                 cur_key = (state.car_name, state.track_name, state.session_type, state.subsession_id)
                 if last_session_key is not None and cur_key != last_session_key:
                     self.rules.reset()
+                    self.auto_fuel.reset()
                     self.strategist.clear_history()
                 last_session_key = cur_key
+
+                af_liters = self.auto_fuel.evaluate(state)
+                if af_liters is not None:
+                    self._add_feed("pit", "AUTO-FUEL", f"Combustível automático enviado ao box: {af_liters:.0f} L.")
+                    self.add_race_control_event(f"AUTO-FUEL · {af_liters:.0f} L")
 
                 callout = self.lap_analyzer.record_frame(state, suppress_callout=self.audio.is_speaking)
                 if callout is not None and self.rules.is_rule_enabled("corner_coaching"):
@@ -630,6 +690,12 @@ class RaceEngineerApp:
             _write_audit(deferred_tts_ms[0])
         if resp.executed_actions:
             summary = ", ".join(resp.executed_actions)
+            s_low = summary.lower()
+            if "ainda sem média" not in s_low and any(
+                k in s_low
+                for k in ("litro", "abastecimento", "serviços de box limpos")
+            ):
+                self.auto_fuel.notify_manual_override()
             self._add_feed("pit", f"PIT ({resp.source.upper()})", summary)
             self.add_race_control_event(f"PIT: {summary}")
         return True
@@ -644,6 +710,7 @@ class RaceEngineerApp:
         msg = ""
         if sub == "clear":
             self.pit.clear_all()
+            self.auto_fuel.notify_manual_override()
             msg = "Todos os serviços de box limpos."
         elif sub == "ws":
             self.pit.tearoff_windshield()
@@ -654,6 +721,8 @@ class RaceEngineerApp:
         elif sub == "fuel":
             if len(parts) < 3 or parts[2] == "auto":
                 liters = self.pit.set_fuel_to_finish(state)
+                if liters is not None:
+                    self.auto_fuel.notify_manual_override()
                 msg = (
                     f"Combustível ajustado automaticamente para {liters:.1f} L."
                     if liters is not None
@@ -666,6 +735,7 @@ class RaceEngineerApp:
                     print("Uso: /pit fuel <litros|auto>")
                     return
                 self.pit.set_fuel(liters_val)
+                self.auto_fuel.notify_manual_override()
                 msg = f"Combustível ajustado para {liters_val:.1f} L."
         elif sub == "tires":
             args = parts[2:]

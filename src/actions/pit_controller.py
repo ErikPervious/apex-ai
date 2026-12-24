@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import math
+import threading
 import time
 from typing import Any
 
@@ -47,11 +48,13 @@ class PitController:
         self._chat_cooldown_sec = max(0.5, chat_cooldown_sec)
         self._announce_confirmations = announce_confirmations
         self._last_chat_time: float = 0.0
+        self._lock = threading.Lock()
         self._history: list[PitCommandRecord] = []
 
     @property
     def history(self) -> list[PitCommandRecord]:
-        return list(self._history)
+        with self._lock:
+            return list(self._history)
 
     def _get_live_sdk(self) -> Any | None:
         if isinstance(self._client, IRacingClient) and self._client.is_connected:
@@ -59,35 +62,37 @@ class PitController:
         return None
 
     def _send_pit_command(self, mode_name: str, value: int = 0) -> PitCommandRecord:
-        sdk = self._get_live_sdk()
-        sent = False
-        if sdk is not None and irsdk is not None:
-            mode = getattr(irsdk.PitCommandMode, mode_name)
-            sdk.pit_command(mode, int(value))
-            sent = True
-        else:
-            if hasattr(self._client, "apply_mock_pit_command"):
-                self._client.apply_mock_pit_command(mode_name, int(value))
-            logger.info("[MOCK PIT] pit_command(%s, %d)", mode_name, value)
+        with self._lock:
+            sdk = self._get_live_sdk()
+            sent = False
+            if sdk is not None and irsdk is not None:
+                mode = getattr(irsdk.PitCommandMode, mode_name)
+                sdk.pit_command(mode, int(value))
+                sent = True
+            else:
+                if hasattr(self._client, "apply_mock_pit_command"):
+                    self._client.apply_mock_pit_command(mode_name, int(value))
+                logger.info("[MOCK PIT] pit_command(%s, %d)", mode_name, value)
 
-        rec = PitCommandRecord(
-            timestamp_sec=time.time(),
-            command_type="pit",
-            action=mode_name,
-            value=int(value),
-            sent_to_sim=sent,
-        )
-        self._history.append(rec)
-        return rec
+            rec = PitCommandRecord(
+                timestamp_sec=time.time(),
+                command_type="pit",
+                action=mode_name,
+                value=int(value),
+                sent_to_sim=sent,
+            )
+            self._history.append(rec)
+            return rec
 
-    def _announce(self, alert_id: str) -> None:
-        if self._announce_confirmations and self._audio is not None:
+    def _announce(self, alert_id: str, announce: bool | None = None) -> None:
+        should = self._announce_confirmations if announce is None else bool(announce)
+        if should and self._audio is not None:
             self._audio.enqueue_alert(alert_id)
 
-    def clear_all(self) -> PitCommandRecord:
+    def clear_all(self, *, announce: bool | None = None) -> PitCommandRecord:
         """Limpa todas as selecoes de servico de box (combustivel, pneus, WS, FR)."""
         rec = self._send_pit_command("clear", 0)
-        self._announce("pit_cleared")
+        self._announce("pit_cleared", announce=announce)
         return rec
 
     def clear_tires(self) -> PitCommandRecord:
@@ -98,14 +103,14 @@ class PitController:
         """Desmarca o reabastecimento."""
         return self._send_pit_command("clear_fuel", 0)
 
-    def set_fuel(self, liters: float) -> PitCommandRecord:
+    def set_fuel(self, liters: float, *, announce: bool | None = None) -> PitCommandRecord:
         """Define a quantidade de combustivel a abastecer em litros (inteiro)."""
         clamped = max(0, min(200, int(math.ceil(liters))))
         if clamped == 0:
             rec = self.clear_fuel()
         else:
             rec = self._send_pit_command("fuel", clamped)
-        self._announce("pit_confirmed")
+        self._announce("pit_confirmed", announce=announce)
         return rec
 
     def calculate_fuel_to_finish(
@@ -224,24 +229,25 @@ class PitController:
             raise ValueError("macro_index deve estar entre 1 e 15.")
 
         now = time.monotonic()
-        if (now - self._last_chat_time) < self._chat_cooldown_sec:
-            return None
-        self._last_chat_time = now
+        with self._lock:
+            if (now - self._last_chat_time) < self._chat_cooldown_sec:
+                return None
+            self._last_chat_time = now
 
-        sdk = self._get_live_sdk()
-        sent = False
-        if sdk is not None and irsdk is not None:
-            sdk.chat_command_macro(int(macro_index))
-            sent = True
-        else:
-            logger.info("[MOCK CHAT] chat_command_macro(%d)", macro_index)
+            sdk = self._get_live_sdk()
+            sent = False
+            if sdk is not None and irsdk is not None:
+                sdk.chat_command_macro(int(macro_index))
+                sent = True
+            else:
+                logger.info("[MOCK CHAT] chat_command_macro(%d)", macro_index)
 
-        rec = PitCommandRecord(
-            timestamp_sec=time.time(),
-            command_type="chat_macro",
-            action=f"macro_{macro_index}",
-            value=int(macro_index),
-            sent_to_sim=sent,
-        )
-        self._history.append(rec)
-        return rec
+            rec = PitCommandRecord(
+                timestamp_sec=time.time(),
+                command_type="chat_macro",
+                action=f"macro_{macro_index}",
+                value=int(macro_index),
+                sent_to_sim=sent,
+            )
+            self._history.append(rec)
+            return rec

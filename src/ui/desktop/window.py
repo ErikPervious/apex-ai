@@ -251,6 +251,7 @@ class PitWallWindow(QMainWindow):
         right_box = QHBoxLayout()
         right_box.setSpacing(8)
         self._lbl_top_right = QLabel("TEMPO: --:--:--  ·  PISTA: --°C  ·  AR: --°C  ·  CHUVA: 0%")
+        self._lbl_top_right.setMinimumWidth(0)
         self._lbl_top_right.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         right_box.addWidget(self._lbl_top_right, 1)
 
@@ -391,6 +392,14 @@ class PitWallWindow(QMainWindow):
             bars.addWidget(b)
         row.addLayout(bars, 66)
         c_lay.addLayout(row)
+        self._lbl_car_badges = QLabel("")
+        self._lbl_car_badges.setVisible(False)
+        self._lbl_car_badges.setWordWrap(True)
+        self._lbl_car_badges.setStyleSheet(
+            "color: #7dd3fc; font-size: 10.5px; font-weight: 700; "
+            "background: #101720; border: 1px solid #263447; border-radius: 5px; padding: 3px 8px;"
+        )
+        c_lay.addWidget(self._lbl_car_badges)
         lay.addWidget(p_car, 37)
 
         p_tires, t_lay = self._make_panel("PNEUS (PRESSÃO FRIA / ÚLTIMO BOX)")
@@ -1161,6 +1170,8 @@ class PitWallWindow(QMainWindow):
                 if not state.connected:
                     return
                 liters = self.app.pit.set_fuel_to_finish(state)
+                if liters is not None:
+                    self.app.auto_fuel.notify_manual_override()
                 self.app.pit.change_all_tires()
                 self.app.pit.send_chat_macro(1)
                 liters_txt = f"{liters:.0f} litros" if liters is not None else "combustível padrão"
@@ -1232,9 +1243,16 @@ class PitWallWindow(QMainWindow):
                 hh, rem = divmod(tot, 3600)
                 mm, ss = divmod(rem, 60)
                 rem_str = f"{hh:02d}:{mm:02d}:{ss:02d}"
+            wind_part = ""
+            if state.weather.wind_vel_kph is not None:
+                dirs = ("N", "NE", "L", "SE", "S", "SO", "O", "NO")
+                d_txt = ""
+                if state.weather.wind_dir_deg is not None:
+                    d_txt = f" {dirs[int(((state.weather.wind_dir_deg % 360.0) + 22.5) // 45.0) % 8]}"
+                wind_part = f"  ·  V:{state.weather.wind_vel_kph:.0f}{d_txt}"
             self._lbl_top_right.setText(
                 f"TEMPO: {rem_str}  ·  PISTA: {state.weather.track_temp_c:.1f}°C  ·  "
-                f"AR: {state.weather.air_temp_c:.1f}°C  ·  CHUVA: {state.weather.precipitation_pct:.0f}%"
+                f"AR: {state.weather.air_temp_c:.1f}°C  ·  CHUVA: {state.weather.precipitation_pct:.0f}%{wind_part}"
             )
         else:
             self._lbl_top_left.setText("APEX AI  ·  SIMULADOR DESCONECTADO  ·  AGUARDANDO IRACING")
@@ -1355,6 +1373,33 @@ class PitWallWindow(QMainWindow):
                 self._d_abs.set_data(f"{bias_txt} · ABS ATIVO!", 100, "#e03c4a")
             else:
                 self._d_abs.set_data(f"{bias_txt} · ESTÁVEL", diag.brake_bias_pct or 50.0, "#f07c3e")
+
+            badges: list[str] = []
+            if diag.tc_level is not None:
+                badges.append(f"TC {diag.tc_level:g}")
+            if diag.tc2_level is not None:
+                badges.append(f"TC2 {diag.tc2_level:g}")
+            if diag.abs_level is not None:
+                badges.append(f"ABS {diag.abs_level:g}")
+            if diag.ers_battery_pct is not None:
+                badges.append(f"ERS {diag.ers_battery_pct:.0f}%")
+            if diag.drs_status is not None and diag.drs_status > 0:
+                if diag.drs_status == 3:
+                    badges.append("DRS ATIVO")
+                elif diag.drs_status == 2:
+                    badges.append("DRS DISP.")
+                else:
+                    badges.append("DRS ZONA")
+            if diag.p2p_remaining is not None:
+                badges.append(f"P2P {diag.p2p_remaining}" + (" ON" if diag.p2p_active else ""))
+            badge_txt = "  ·  ".join(badges)
+            if self._ui_cache.get("car_badges") != badge_txt:
+                self._ui_cache["car_badges"] = badge_txt
+                self._lbl_car_badges.setText(badge_txt)
+                self._lbl_car_badges.setVisible(bool(badge_txt))
+        if not is_conn and self._ui_cache.get("car_badges"):
+            self._ui_cache["car_badges"] = ""
+            self._lbl_car_badges.setVisible(False)
 
         t = state.tires
         self._tire_fl.set_tire(t.fl.last_pit_temp_c, t.fl.cold_pressure_bar, t.fl.last_pit_wear_pct, t.compound_label, stint.stint_laps)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import deque
 from datetime import datetime
+import faulthandler
 import json
 import os
 from pathlib import Path
@@ -835,8 +836,24 @@ def _ensure_std_streams() -> None:
             sys.stderr = devnull
 
 
+_FAULTHANDLER_FH = None
+
+
+def _enable_native_faulthandler() -> None:
+    """Registra stack traces nativos (ex: access violation) em logs/apex_ai_native_crash.log."""
+    global _FAULTHANDLER_FH
+    try:
+        log_dir = get_user_data_dir() / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        _FAULTHANDLER_FH = (log_dir / "apex_ai_native_crash.log").open("a", encoding="utf-8", buffering=1)
+        faulthandler.enable(file=_FAULTHANDLER_FH, all_threads=True)
+    except Exception:
+        pass
+
+
 def main() -> None:
     _ensure_std_streams()
+    _enable_native_faulthandler()
     parser = argparse.ArgumentParser(description="Engenheiro de Corrida Hibrido para iRacing (App Desktop Nativo)")
     parser.add_argument("--mode", choices=("auto", "iracing", "mock"), default=None, help="Fonte de telemetria")
     parser.add_argument("--config", type=Path, default=None, help="Arquivo settings.yaml")

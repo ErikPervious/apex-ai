@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.diagnostics.crash_reporter import CrashReport, GlobalCrashManager
+from src.diagnostics.gc_guard import QtMainThreadGCGuard
 from src.input.ptt import format_ptt_binding
 from src.rules.engine import RulesEngine
 from src.telemetry.irating_calc import format_irating_k
@@ -1647,6 +1648,8 @@ def run_desktop_app(
 ) -> int:
     """Inicia a janela nativa PySide6 (inicializa Qt6/COM STA antes das threads de audio/telemetria)."""
     qt_app = QApplication.instance() or QApplication(sys.argv)
+    gc_guard = QtMainThreadGCGuard(interval_ms=10_000)
+    gc_guard.install(qt_app)
     fam = load_app_fonts()
     qt_app.setFont(QFont(fam, 9))
     if on_ready is not None:
@@ -1667,3 +1670,4 @@ def run_desktop_app(
         if crash_manager is not None:
             crash_manager.set_ui_handler(None)
         app.stop()
+        gc_guard.uninstall()

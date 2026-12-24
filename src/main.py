@@ -28,6 +28,7 @@ from src.input.ptt import PushToTalkMonitor
 from src.obs.overlay_server import OBSOverlayServer
 from src.rules.engine import DEFAULT_ENABLED_RULES, RulesConfig, RulesEngine
 from src.telemetry.base import TelemetryClient
+from src.telemetry.track_map import TrackMapBuilder, compute_pit_exit_projection
 from src.telemetry.lap_analyzer import LapCornerAnalyzer
 from src.telemetry.monitor import create_client, load_settings, render_plain
 from src.telemetry.session_store import SessionStore
@@ -138,6 +139,7 @@ class RaceEngineerApp:
             loss_threshold_sec=float(coach_cfg.get("loss_threshold_sec", 0.48)),
             min_baseline_laps=int(coach_cfg.get("min_baseline_laps", 2)),
         )
+        self.track_map = TrackMapBuilder(cache_dir=data_root / "cache" / "track_maps")
 
         self._settings_lock = threading.RLock()
         self.strategist = RaceStrategist(
@@ -190,7 +192,12 @@ class RaceEngineerApp:
         self.obs_server = OBSOverlayServer(
             get_state=lambda: self.latest_state,
             port=int(obs_cfg.get("port", 4747)),
+            get_track_points=self.get_track_map_points,
         )
+
+    def get_track_map_points(self, track_name: str) -> list[tuple[float, float]] | None:
+        m = self.track_map.get_map(track_name)
+        return list(m.points) if m is not None else None
 
     def _current_radio_log_path(self) -> Path:
         state = self.latest_state
@@ -522,6 +529,10 @@ class RaceEngineerApp:
         while not self._stop_event.is_set():
             tick_start = time.monotonic()
             state = self.telemetry.read_state()
+            if state.connected:
+                self.track_map.ingest_state(state)
+                proj = compute_pit_exit_projection(state, self.track_map.get_pit_loss_sec(state.track_name))
+                state.pit_exit_projection = proj.to_dict() if proj is not None else None
             with self._state_lock:
                 self._latest_state = state
 
@@ -529,6 +540,7 @@ class RaceEngineerApp:
                 was_connected = True
                 self.rules.reset()
                 self.auto_fuel.reset()
+                self.track_map.reset()
                 self.strategist.clear_history()
                 self.add_race_control_event(f"SIMULADOR CONECTADO · {state.track_name.upper()}")
             elif not state.connected and was_connected:
@@ -536,6 +548,7 @@ class RaceEngineerApp:
                 last_session_key = None
                 self.rules.reset()
                 self.auto_fuel.reset()
+                self.track_map.reset()
                 self.lap_analyzer.reset()
                 self.strategist.clear_history()
                 self.add_race_control_event("SIMULADOR ENCERRADO · AGUARDANDO PRÓXIMA SESSÃO")
@@ -545,6 +558,7 @@ class RaceEngineerApp:
                 if last_session_key is not None and cur_key != last_session_key:
                     self.rules.reset()
                     self.auto_fuel.reset()
+                    self.track_map.reset()
                     self.strategist.clear_history()
                 last_session_key = cur_key
 

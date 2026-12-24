@@ -31,6 +31,7 @@ OBS_OVERLAY_SPECS: tuple[tuple[str, str, int, int], ...] = (
     ("pit_lane", "Pit Lane Bar (Velocidade + Limite + Reparos)", 460, 88),
     ("delta_bar", "Delta Bar F1 (Melhor + Ótimo)", 360, 74),
     ("mini_fuel", "Mini Combustível (Tanque + Margem + Box)", 300, 84),
+    ("track_map", "Mapa da Pista + Pit Exit Ghost", 320, 260),
 )
 
 
@@ -58,6 +59,8 @@ def _serialize_rival(r: RivalInfo) -> dict[str, Any]:
         "meatball": r.has_meatball,
         "is_player": r.is_player,
         "lap_rel": r.lap_rel,
+        "dist_pct": round(r.lap_dist_pct, 4),
+        "class_color": r.car_class_color or "#38bdf8",
         "class_name": r.car_class_name or r.car_screen_name,
     }
 
@@ -114,6 +117,9 @@ def serialize_obs_state(state: RaceState) -> dict[str, Any]:
         "fuel_avg_l": round(state.fuel.avg_per_lap_l, 2) if state.fuel.avg_per_lap_l is not None else None,
         "laps_remain": state.session_laps_remain,
         "pit_sv_fuel_l": round(state.pit.pit_sv_fuel_l, 1) if (state.pit.pit_sv_flags & 0x10) else 0.0,
+        "track_name": state.track_name,
+        "player_dist_pct": round(state.timing.lap_dist_pct, 4),
+        "pit_exit_projection": state.pit_exit_projection,
         "preview": False,
         "standings": [_serialize_rival(r) for r in state.standings],
         "relative": [_serialize_rival(r) for r in state.relative],
@@ -151,11 +157,13 @@ def _build_preview_state() -> dict[str, Any]:
             "tire": "S",
             "stint": 6,
             "lap": 6,
-            "in_pit": False,
+            "in_pit": (pos == 6),
             "towing": False,
             "meatball": False,
             "is_player": is_p,
             "lap_rel": lrel,
+            "dist_pct": round((0.56 + (gp or 0.0) * -0.012) % 1.0, 4),
+            "class_color": "#f59e0b" if pos <= 2 else "#38bdf8",
             "class_name": "GT3 Class",
         }
         for (pos, pdelta, num, name, cc, logo, llet, lstr, irk, ird, gl, gp, last, last_s, is_p, lrel) in sample
@@ -164,6 +172,16 @@ def _build_preview_state() -> dict[str, Any]:
         "connected": True,
         "is_on_track": True,
         "session_type": "Race (Preview)",
+        "track_name": "Interlagos",
+        "player_dist_pct": 0.56,
+        "pit_exit_projection": {
+            "exit_lap_dist_pct": 0.29,
+            "projected_position": 6,
+            "gap_ahead_sec": 2.4,
+            "gap_behind_sec": None,
+            "traffic_status": "AR LIMPO",
+            "pit_loss_sec": 24.0,
+        },
         "lap": 6,
         "laps_total": 30,
         "time_str": "34:12",
@@ -912,6 +930,108 @@ startLoop(renderState, () => box.className='card hidden', 200);
 </script></body></html>"""
 
 
+def _html_track_map(api_base: str = "", asset_base: str = "/assets") -> str:
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+{_shared_css(asset_base)}
+canvas {{ width:100%; height:100%; display:block; }}
+</style></head><body><canvas id="c"></canvas><script>
+{_shared_js_helpers(api_base, asset_base)}
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let trackPts = [], lastTrack = '', isPreset = false, lastFetchTs = 0;
+async function ensureMap(trackName) {{
+  const now = Date.now();
+  const need = trackName !== lastTrack || trackPts.length < 20 || isPreset;
+  if (!need || (now - lastFetchTs) < 1500) return;
+  lastFetchTs = now;
+  lastTrack = trackName || '';
+  try {{
+    const r = await fetch(`${{API_BASE}}/api/track_map${{PREVIEW ? '?preview=1' : ''}}`, {{cache:'no-store'}});
+    if (r.ok) {{
+      const d = await r.json();
+      if (Array.isArray(d.points) && d.points.length > 20) {{ trackPts = d.points; isPreset = !!d.is_preset; }}
+      else {{ trackPts = []; isPreset = false; }}
+    }}
+  }} catch (_e) {{}}
+}}
+function samplePt(pts, pct) {{
+  const n = pts.length; if (!n) return [0.5, 0.5];
+  const f = (((pct % 1) + 1) % 1) * n, i0 = Math.floor(f) % n, i1 = (i0 + 1) % n, t = f - Math.floor(f);
+  return [pts[i0][0] + t*(pts[i1][0]-pts[i0][0]), pts[i0][1] + t*(pts[i1][1]-pts[i0][1])];
+}}
+async function renderState(st) {{
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 320, h = cv.clientHeight || 260;
+  const rw = Math.round(w*dpr), rh = Math.round(h*dpr);
+  if (cv.width !== rw || cv.height !== rh) {{ cv.width = rw; cv.height = rh; }}
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const live = st.connected && st.is_on_track;
+  if (!live && !PREVIEW) return;
+  await ensureMap(live ? st.track_name : 'Interlagos');
+  if (trackPts.length < 20) return;
+  const sc = Math.max(0.75, Math.min(1.5, Math.min(w/320, h/250)));
+  ctx.fillStyle = 'rgba(14,19,27,0.90)'; ctx.strokeStyle = '#243142'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.roundRect(1, 1, w-2, h-2, 8*sc); ctx.fill(); ctx.stroke();
+  const pillH = 24*sc, pad = 14*sc;
+  const ms = Math.max(60, Math.min(w-pad*2, h-pad*1.5-pillH-6*sc));
+  const ox = (w-ms)/2, oy = pad*0.7 + ((h-pillH-pad*1.6)-ms)/2;
+  const mp = pt => [ox + pt[0]*ms, oy + pt[1]*ms];
+  ctx.lineCap='round'; ctx.lineJoin='round';
+  ctx.beginPath(); trackPts.forEach((pt,i) => {{ const [x,y]=mp(pt); i?ctx.lineTo(x,y):ctx.moveTo(x,y); }}); ctx.closePath();
+  ctx.strokeStyle='#0f172a'; ctx.lineWidth=9*sc; ctx.stroke();
+  ctx.strokeStyle='#475569'; ctx.lineWidth=5.5*sc; ctx.stroke();
+  ctx.strokeStyle='#94a3b8'; ctx.lineWidth=1.6*sc; ctx.stroke();
+  const s0=mp(trackPts[0]), s1=mp(trackPts[1]);
+  const dx=s1[0]-s0[0], dy=s1[1]-s0[1], dl=Math.hypot(dx,dy)||1, nx=-dy/dl, ny=dx/dl;
+  ctx.strokeStyle='#f8fafc'; ctx.lineWidth=2.4*sc;
+  ctx.beginPath(); ctx.moveTo(s0[0]-nx*7*sc, s0[1]-ny*7*sc); ctx.lineTo(s0[0]+nx*7*sc, s0[1]+ny*7*sc); ctx.stroke();
+  const proj = st.pit_exit_projection || (PREVIEW ? {{exit_lap_dist_pct:0.29, projected_position:6, gap_ahead_sec:2.4, traffic_status:'AR LIMPO'}} : null);
+  if (proj && proj.exit_lap_dist_pct !== undefined) {{
+    const [gx,gy] = mp(samplePt(trackPts, proj.exit_lap_dist_pct));
+    const clean = proj.traffic_status === 'AR LIMPO';
+    ctx.save(); ctx.setLineDash([4*sc,3*sc]);
+    ctx.strokeStyle = clean ? '#22c55e' : '#f59e0b'; ctx.lineWidth = 1.8*sc;
+    ctx.beginPath(); ctx.arc(gx, gy, 8*sc, 0, Math.PI*2); ctx.stroke();
+    ctx.restore();
+  }}
+  (st.relative || []).forEach(r => {{
+    if (r.is_player || r.towing || r.dist_pct === undefined || r.dist_pct < 0) return;
+    const [rx,ry] = mp(samplePt(trackPts, r.dist_pct));
+    ctx.globalAlpha = r.in_pit ? 0.42 : 0.92;
+    ctx.fillStyle = r.class_color || '#e2e8f0';
+    ctx.beginPath(); ctx.arc(rx, ry, 4.3*sc, 0, Math.PI*2); ctx.fill();
+  }});
+  ctx.globalAlpha = 1;
+  const [px,py] = mp(samplePt(trackPts, live ? (st.player_dist_pct||0) : 0.56));
+  ctx.fillStyle = 'rgba(56,189,248,0.32)'; ctx.beginPath(); ctx.arc(px, py, 9.5*sc, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#38bdf8'; ctx.strokeStyle='#fff'; ctx.lineWidth=1.8;
+  ctx.beginPath(); ctx.arc(px, py, 5.5*sc, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+  const pr = [10*sc, h-pillH-6*sc, w-20*sc, pillH];
+  const clean = proj ? proj.traffic_status === 'AR LIMPO' : true;
+  ctx.fillStyle = proj ? (clean ? 'rgba(16,40,28,0.92)' : 'rgba(56,36,12,0.92)') : 'rgba(22,30,42,0.9)';
+  ctx.strokeStyle = proj ? (clean ? '#22c55e' : '#f59e0b') : '#334155'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.roundRect(pr[0], pr[1], pr[2], pr[3], 6*sc); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = proj ? (clean ? '#86efac' : '#fde68a') : '#cbd5e1';
+  ctx.font = `700 ${{Math.round(10*sc)}}px 'Google Sans', sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle';
+  let gTxt = '';
+  if (proj) {{
+    if (proj.traffic_status === 'TRÁFEGO') {{
+      const cands = [];
+      if (proj.gap_ahead_sec !== null && proj.gap_ahead_sec !== undefined) cands.push([proj.gap_ahead_sec, ` +${{proj.gap_ahead_sec.toFixed(1)}}s`]);
+      if (proj.gap_behind_sec !== null && proj.gap_behind_sec !== undefined) cands.push([proj.gap_behind_sec, ` -${{proj.gap_behind_sec.toFixed(1)}}s`]);
+      cands.sort((a,b) => a[0]-b[0]);
+      if (cands.length && cands[0][0] < 50) gTxt = cands[0][1];
+    }} else if (proj.gap_ahead_sec !== null && proj.gap_ahead_sec !== undefined && proj.gap_ahead_sec < 50) {{
+      gTxt = ` +${{proj.gap_ahead_sec.toFixed(1)}}s`;
+    }}
+  }}
+  const txt = proj ? `BOX → P${{proj.projected_position}} · ${{proj.traffic_status}}${{gTxt}}` : (st.track_name || 'INTERLAGOS').toUpperCase();
+  ctx.fillText(txt, w/2, pr[1]+pr[3]/2);
+}}
+startLoop(renderState, () => ctx.clearRect(0, 0, cv.width, cv.height), 200);
+</script></body></html>"""
+
+
 _OVERLAY_RENDERERS: dict[str, Callable[[str, str], str]] = {
     "standings": _html_standings,
     "relative": _html_relative,
@@ -921,6 +1041,7 @@ _OVERLAY_RENDERERS: dict[str, Callable[[str, str], str]] = {
     "pit_lane": _html_pit_lane,
     "delta_bar": _html_delta_bar,
     "mini_fuel": _html_mini_fuel,
+    "track_map": _html_track_map,
 }
 
 
@@ -952,8 +1073,10 @@ class OBSOverlayServer:
         host: str = "127.0.0.1",
         port: int = 4747,
         local_dir: Path | None = OBS_LOCAL_DIR,
+        get_track_points: Callable[[str], list[tuple[float, float]] | None] | None = None,
     ) -> None:
         self._get_state = get_state
+        self._get_track_points = get_track_points
         self.host = host
         self.port = int(port)
         self.local_dir = local_dir
@@ -1039,6 +1162,24 @@ class OBSOverlayServer:
                     )
                     payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
                     self._send_bytes(payload, "application/json; charset=utf-8")
+                    return
+                if path == "/api/track_map":
+                    qs = parse_qs(parsed.query)
+                    want_preview = owner.preview_mode or qs.get("preview", ["0"])[0] == "1"
+                    cur_state = get_state()
+                    pts = None
+                    is_preset = False
+                    if owner._get_track_points is not None and cur_state.connected:
+                        pts = owner._get_track_points(cur_state.track_name)
+                    if not pts and (want_preview or not cur_state.connected):
+                        from src.telemetry.track_map import build_interlagos_preset
+                        pts = build_interlagos_preset()
+                        is_preset = True
+                    body = json.dumps(
+                        {"track": cur_state.track_name, "points": pts or [], "is_preset": is_preset},
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    self._send_bytes(body, "application/json; charset=utf-8")
                     return
                 if path == "/" or path == "/index.html":
                     self._send_bytes(_html_index(port).encode("utf-8"), "text/html; charset=utf-8")

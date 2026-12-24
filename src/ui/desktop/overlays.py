@@ -16,6 +16,7 @@ from src.ui.desktop.bo2_widgets import (
 )
 from src.ui.desktop.extra_overlays import DeltaBarWidget, MiniFuelWidget, PitLaneBarWidget
 from src.ui.desktop.radar_widget import ForzaRadarWidget
+from src.ui.desktop.track_map_widget import TrackMapWidget
 
 
 DEFAULT_OVERLAY_CONFIG: dict[str, Any] = {
@@ -32,6 +33,7 @@ DEFAULT_OVERLAY_CONFIG: dict[str, Any] = {
     "pit_lane": {"enabled": False, "x": None, "y": None, "w": 460, "h": 88},
     "delta_bar": {"enabled": False, "x": None, "y": None, "w": 360, "h": 74},
     "mini_fuel": {"enabled": False, "x": None, "y": None, "w": 300, "h": 84},
+    "track_map": {"enabled": False, "x": None, "y": None, "w": 320, "h": 260},
 }
 
 _META_KEYS = frozenset({"locked", "scale", "opacity", "standings_rows", "relative_each_side"})
@@ -41,6 +43,7 @@ _PREVIEWABLE_TYPES = (
     PitLaneBarWidget,
     DeltaBarWidget,
     MiniFuelWidget,
+    TrackMapWidget,
 )
 
 
@@ -144,9 +147,11 @@ class OverlayManager:
         get_state: Callable[[], RaceState],
         initial_config: dict[str, Any] | None = None,
         on_position_changed: Callable[[str, int, int], None] | None = None,
+        get_track_points: Callable[[str], list[tuple[float, float]] | None] | None = None,
     ) -> None:
         self._get_state = get_state
         self._on_position_changed = on_position_changed
+        self._get_track_points = get_track_points
         self._locked = True
 
         self.standings_widget = Bo2StandingsWidget(compact=False, max_rows=10)
@@ -157,6 +162,7 @@ class OverlayManager:
         self.pit_lane_widget = PitLaneBarWidget()
         self.delta_widget = DeltaBarWidget()
         self.mini_fuel_widget = MiniFuelWidget()
+        self.track_map_widget = TrackMapWidget()
 
         self.windows: dict[str, OverlayContainerWindow] = {
             "standings": OverlayContainerWindow("standings", "STANDINGS BO2", self.standings_widget, self._handle_move),
@@ -167,6 +173,7 @@ class OverlayManager:
             "pit_lane": OverlayContainerWindow("pit_lane", "PIT LANE BAR", self.pit_lane_widget, self._handle_move),
             "delta_bar": OverlayContainerWindow("delta_bar", "DELTA BAR F1", self.delta_widget, self._handle_move),
             "mini_fuel": OverlayContainerWindow("mini_fuel", "MINI COMBUSTÍVEL", self.mini_fuel_widget, self._handle_move),
+            "track_map": OverlayContainerWindow("track_map", "MAPA DA PISTA", self.track_map_widget, self._handle_move),
         }
 
         self._enabled: dict[str, bool] = {k: False for k in self.windows}
@@ -221,6 +228,8 @@ class OverlayManager:
             return geo.x() + max(20, (geo.width() - w) // 2), geo.y() + 104
         if oid == "mini_fuel":
             return geo.x() + 24, geo.y() + max(20, geo.height() - h - 26)
+        if oid == "track_map":
+            return geo.x() + 24, geo.y() + max(20, (geo.height() - h) // 2)
         return geo.x() + max(20, (geo.width() - w) // 2), geo.y() + max(20, geo.height() - h - 26)
 
     def _handle_move(self, oid: str, x: int, y: int) -> None:
@@ -239,7 +248,7 @@ class OverlayManager:
             return False
         if oid == "pit_lane":
             return bool(state.pit.on_pit_road or state.pit.in_pit_stall)
-        if oid in ("inputs", "spotter_rejoin", "radar", "delta_bar", "mini_fuel") and not state.is_on_track:
+        if oid in ("inputs", "spotter_rejoin", "radar", "delta_bar", "mini_fuel", "track_map") and not state.is_on_track:
             return False
         return True
 
@@ -370,6 +379,9 @@ class OverlayManager:
             self.relative_widget.set_state(state)
         if self._enabled.get("mini_fuel") and self.windows["mini_fuel"].isVisible():
             self.mini_fuel_widget.set_state(state)
+        if self._enabled.get("track_map") and self.windows["track_map"].isVisible():
+            pts = self._get_track_points(state.track_name) if self._get_track_points is not None else None
+            self.track_map_widget.set_state(state, track_points=pts)
 
     def close_all(self) -> None:
         self._fast_timer.stop()

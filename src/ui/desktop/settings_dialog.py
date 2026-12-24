@@ -264,6 +264,7 @@ class SettingsDialog(QDialog):
             ("pit_lane", "Pit Lane Bar (Velocidade + Limite + Reparos)"),
             ("delta_bar", "Delta Bar F1 (Melhor + Ótimo)"),
             ("mini_fuel", "Mini Combustível (Tanque + Margem + Box)"),
+            ("track_map", "Mapa da Pista + Pit Exit Ghost"),
         )
         for idx, (oid, label) in enumerate(ov_specs):
             cb = QCheckBox(label)

@@ -90,6 +90,7 @@ def test_overlays_auto_hide_when_disconnected_or_in_garage() -> None:
             "pit_lane": {"enabled": True},
             "delta_bar": {"enabled": True},
             "mini_fuel": {"enabled": True},
+            "track_map": {"enabled": True},
         },
     )
     qapp.processEvents()
@@ -120,6 +121,7 @@ def test_overlays_auto_hide_when_disconnected_or_in_garage() -> None:
     assert not mgr.windows["pit_lane"].isVisible()
     assert not mgr.windows["delta_bar"].isVisible()
     assert not mgr.windows["mini_fuel"].isVisible()
+    assert not mgr.windows["track_map"].isVisible()
 
     # Entrou na pista (fora do pit road): todos visiveis EXCETO pit_lane
     current = RaceState(source="iracing", connected=True, is_on_track=True)

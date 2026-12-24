@@ -36,6 +36,7 @@ from src.ui.desktop.dialogs import CrashReportDialog, DiscordWelcomeDialog
 from src.ui.desktop.help_dialog import HelpGuideDialog
 from src.ui.desktop.overlays import OverlayManager
 from src.ui.desktop.settings_dialog import SettingsDialog
+from src.ui.desktop.track_map_widget import TrackMapWidget
 from src.ui.desktop.update_dialog import UpdateDialog
 from src.updater.integrity import IntegrityStatus, verify_self_integrity
 from src.updater.updater import ReleaseInfo, check_for_updates
@@ -177,6 +178,7 @@ class PitWallWindow(QMainWindow):
             get_state=lambda: self.app.latest_state,
             initial_config=self.app.get_public_settings().get("overlays"),
             on_position_changed=self._on_overlay_moved,
+            get_track_points=self.app.get_track_map_points,
         )
         self.app.register_overlay_callback(self._on_overlays_config_updated)
 
@@ -609,7 +611,7 @@ class PitWallWindow(QMainWindow):
         hdr_lay.addStretch()
 
         self._grid_tab_buttons: list[QPushButton] = []
-        for tab_idx, tab_lbl in ((0, "GRID BO2"), (1, "RELATIVE"), (2, "GAPS")):
+        for tab_idx, tab_lbl in ((0, "GRID BO2"), (1, "RELATIVE"), (2, "GAPS"), (3, "MAPA")):
             tb = QPushButton(tab_lbl)
             tb.setCursor(Qt.CursorShape.PointingHandCursor)
             tb.clicked.connect(lambda _c=False, i=tab_idx: self._set_grid_tab(i))
@@ -684,6 +686,14 @@ class PitWallWindow(QMainWindow):
         extra_row.addWidget(self._lbl_extra_2, 1)
         g_lay.addLayout(extra_row)
         self._grid_stack.addWidget(gaps_wrap)
+
+        map_wrap = QWidget()
+        mp_lay = QVBoxLayout(map_wrap)
+        mp_lay.setContentsMargins(6, 6, 6, 6)
+        mp_lay.setSpacing(0)
+        self._track_map_widget = TrackMapWidget(compact=True)
+        mp_lay.addWidget(self._track_map_widget)
+        self._grid_stack.addWidget(map_wrap)
 
         pg_outer.addWidget(self._grid_stack, 1)
         self._set_grid_tab(0)
@@ -864,6 +874,7 @@ class PitWallWindow(QMainWindow):
             ("pit_lane", "Pit Lane Bar (Velocidade + Limite + Reparos)"),
             ("delta_bar", "Delta Bar F1 (Melhor + Ótimo)"),
             ("mini_fuel", "Mini Combustível (Tanque + Margem + Box)"),
+            ("track_map", "Mapa da Pista + Pit Exit Ghost"),
         ):
             act = QAction(lbl, self)
             act.setCheckable(True)
@@ -1476,6 +1487,9 @@ class PitWallWindow(QMainWindow):
             self._bo2_standings.set_state(state)
         elif cur_tab == 1:
             self._bo2_relative.set_state(state)
+        elif cur_tab == 3:
+            pts = self.app.get_track_map_points(state.track_name) if is_conn else None
+            self._track_map_widget.set_state(state, track_points=pts)
 
         if not is_conn:
             self._lbl_ahead_name.setText("AGUARDANDO SESSÃO")

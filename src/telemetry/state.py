@@ -235,10 +235,14 @@ class RaceState:
     session_flags: int = 0
     active_flags: list[str] = field(default_factory=list)
     speed_kph: float = 0.0
+    velocity_x: float = 0.0
+    velocity_y: float = 0.0
+    yaw_rad: float = 0.0
     gear: int = 0
     rpm: float = 0.0
     rpm_redline: float = 8200.0
     rpm_shift: float = 7600.0
+    pit_exit_projection: dict[str, Any] | None = None
 
     # Dados oficiais de Rating / Split / Spotter / Rejoin
     sof: int = 0
@@ -414,6 +418,7 @@ class RaceState:
                     self.pit.pit_sv_fuel_l,
                     self.pit.pit_sv_tire_compound,
                 ),
+                "pit_exit_projection": self.pit_exit_projection,
             },
             "incidents": {
                 "count": self.incidents.my_incident_count,

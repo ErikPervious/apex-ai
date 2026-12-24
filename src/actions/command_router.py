@@ -19,6 +19,7 @@ VALID_OVERLAY_IDS = (
     "pit_lane",
     "delta_bar",
     "mini_fuel",
+    "track_map",
 )
 OVERLAY_LABELS = {
     "standings": "overlay de grid",
@@ -29,6 +30,7 @@ OVERLAY_LABELS = {
     "pit_lane": "overlay de pit lane",
     "delta_bar": "barra de delta",
     "mini_fuel": "mini overlay de combustível",
+    "track_map": "mapa da pista",
     "all": "todos os overlays",
 }
 
@@ -336,6 +338,15 @@ class CommandRouter:
             targets.append("delta_bar")
         if any(w in norm for w in ("mini combustivel", "overlay de combustivel", "combustivel flutuante", "mini fuel")):
             targets.append("mini_fuel")
+        if (
+            any(w in norm for w in ("mapa da pista", "track map", "trackmap"))
+            or (has_overlay_word and re.search(r"\bmapa\b(?!\s+(?:de|do)\s+(?:motor|combustivel|mistura|potencia|torque|freio))", norm))
+            or re.search(
+                r"\b(?:oculta|ocultar|esconde|esconder|desativa|desativar|desliga|desligar|fecha|fechar|tira|tirar|remove|remover|some|sumir|desabilita|desabilitar|ativa|ativar|liga|ligar|mostra|mostrar|exibe|exibir|abre|abrir|coloca|colocar|habilita|habilitar|volta|voltar)\s+(?:o\s+)?mapa\b(?!\s+(?:de|do)\s+(?:motor|combustivel|mistura|potencia|torque|freio))",
+                norm,
+            )
+        ):
+            targets.append("track_map")
 
         if targets:
             # Evita falso positivo em perguntas sem mencao de overlay/tela quando fala de "volante" ou similar
@@ -361,6 +372,8 @@ class CommandRouter:
                     "delta bar",
                     "mini combustivel",
                     "mini fuel",
+                    "mapa",
+                    "track map",
                     "tela",
                 )
             ):

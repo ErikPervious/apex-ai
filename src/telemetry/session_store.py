@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
 import statistics
@@ -206,7 +207,9 @@ class SessionStore:
         if corner_summary:
             profile["latest_corner_summary"] = corner_summary
 
-        p_path.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path = p_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_path, p_path)
         return p_path
 
     def get_ai_career_context(self, car_name: str, track_name: str, environment: str) -> dict[str, Any] | None:
@@ -258,6 +261,178 @@ class SessionStore:
             pc = prof.get("pressure_comparison") or {}
             if pc:
                 print(f"  Pressao (Online vs Offline): {pc}")
+
+    def list_car_track_catalog(self) -> list[dict[str, Any]]:
+        """Lista todos os pares Carro + Pista com sessoes registradas em base_dir."""
+        if not self.base_dir.exists():
+            return []
+        catalog: list[dict[str, Any]] = []
+        for p_path in sorted(self.base_dir.glob("*/*/profile.json")):
+            try:
+                prof = json.loads(p_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(prof, dict):
+                continue
+            track_slug = p_path.parent.name
+            car_slug = p_path.parent.parent.name
+            sessions = [s for s in (prof.get("sessions") or []) if isinstance(s, dict)]
+            buckets = prof.get("buckets") if isinstance(prof.get("buckets"), dict) else {}
+            catalog.append(
+                {
+                    "car": str(prof.get("car") or car_slug),
+                    "track": str(prof.get("track") or track_slug),
+                    "car_slug": car_slug,
+                    "track_slug": track_slug,
+                    "sessions_count": len(sessions),
+                    "buckets": buckets,
+                    "pressure_comparison": prof.get("pressure_comparison") or {},
+                    "profile": prof,
+                }
+            )
+        catalog.sort(key=lambda c: (-c["sessions_count"], c["track"].lower(), c["car"].lower()))
+        return catalog
+
+    def list_sessions(
+        self,
+        car_slug: str,
+        track_slug: str,
+        env_filter: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lista sessoes de um par Carro/Pista ordenadas da mais recente para a mais antiga."""
+        if not car_slug or not track_slug or ".." in (car_slug, track_slug):
+            return []
+        try:
+            base_resolved = self.base_dir.resolve()
+            ct_dir = (base_resolved / car_slug / track_slug).resolve()
+            ct_dir.relative_to(base_resolved)
+        except (OSError, ValueError):
+            return []
+        p_path = ct_dir / "profile.json"
+        if not p_path.is_file():
+            return []
+        try:
+            prof = json.loads(p_path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        if not isinstance(prof, dict):
+            return []
+        out: list[dict[str, Any]] = []
+        for s in prof.get("sessions") or []:
+            if not isinstance(s, dict):
+                continue
+            env = str(s.get("environment") or "offline")
+            if env_filter and env_filter != "all" and env != env_filter:
+                continue
+            rel = str(s.get("file") or "")
+            tel_path: Path | None = None
+            if rel:
+                try:
+                    cand = (ct_dir / rel).resolve()
+                    cand.relative_to(ct_dir)
+                    tel_path = cand
+                except (OSError, ValueError):
+                    tel_path = None
+            radio_path: Path | None = None
+            if tel_path is not None and tel_path.name.endswith("_telemetry.json"):
+                try:
+                    r_name = tel_path.name[: -len("_telemetry.json")] + "_radio.jsonl"
+                    r_cand = (tel_path.parent / r_name).resolve()
+                    r_cand.relative_to(ct_dir)
+                    if r_cand.is_file():
+                        radio_path = r_cand
+                except (OSError, ValueError):
+                    radio_path = None
+            out.append(
+                {
+                    **s,
+                    "telemetry_path": tel_path,
+                    "radio_path": radio_path,
+                }
+            )
+        out.sort(key=lambda x: str(x.get("date") or ""), reverse=True)
+        return out
+
+    @staticmethod
+    def load_session_telemetry(path: Path | None) -> dict[str, Any]:
+        if path is None:
+            return {}
+        try:
+            p = Path(path)
+            if not p.is_file():
+                return {}
+            data = json.loads(p.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def load_session_radio(path: Path | None) -> list[dict[str, Any]]:
+        if path is None:
+            return []
+        rows: list[dict[str, Any]] = []
+        try:
+            p = Path(path)
+            if not p.is_file():
+                return []
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                raw = line.strip()
+                if not raw:
+                    continue
+                try:
+                    obj = json.loads(raw)
+                    if isinstance(obj, dict):
+                        rows.append(obj)
+                except Exception:
+                    continue
+        except Exception:
+            return []
+        return rows
+
+    @staticmethod
+    def compute_session_kpis(
+        session_data: dict[str, Any],
+        profile_data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        laps = [l for l in (session_data.get("laps") or []) if isinstance(l, dict)]
+        valid_clean: list[float] = []
+        for l in laps:
+            raw_t = l.get("lap_time_sec")
+            if l.get("clean") and isinstance(raw_t, (int, float)) and float(raw_t) > 15.0:
+                valid_clean.append(float(raw_t))
+        if len(valid_clean) >= 3:
+            med = statistics.median(valid_clean)
+            if med > 20.0:
+                filtered = [t for t in valid_clean if med * 0.65 <= t <= med * 1.35]
+                if filtered:
+                    valid_clean = filtered
+
+        best_lap = min(valid_clean) if valid_clean else None
+        avg_clean = statistics.mean(valid_clean) if valid_clean else None
+        consistency = statistics.stdev(valid_clean) if len(valid_clean) >= 2 else None
+
+        corners = session_data.get("corner_summary") or []
+        total_gain = sum(float(c.get("potential_gain_sec") or 0.0) for c in corners)
+
+        pressure_delta: float | None = None
+        if isinstance(profile_data, dict):
+            pc = profile_data.get("pressure_comparison") or {}
+            raw_d = pc.get("best_lap_delta_online_vs_offline_sec")
+            if isinstance(raw_d, (int, float)):
+                pressure_delta = float(raw_d)
+
+        return {
+            "total_laps": len(laps),
+            "clean_laps": len(valid_clean),
+            "best_lap_sec": round(best_lap, 3) if best_lap is not None else None,
+            "avg_clean_lap_sec": round(avg_clean, 3) if avg_clean is not None else None,
+            "consistency_sigma_sec": round(consistency, 3) if consistency is not None else None,
+            "incidents": int(session_data.get("incidents") or 0),
+            "final_position": int(session_data.get("final_position") or 0),
+            "total_cars": int(session_data.get("total_cars") or 0),
+            "potential_gain_total_sec": round(total_gain, 3),
+            "pressure_delta_sec": round(pressure_delta, 3) if pressure_delta is not None else None,
+        }
 
 
 def main() -> None:

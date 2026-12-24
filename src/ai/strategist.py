@@ -112,6 +112,7 @@ class RaceStrategist:
         self._router = CommandRouter()
         self._reply_seq = itertools.count(1)
         self._client = None
+        self._client_lock = threading.Lock()
 
     def clear_history(self) -> None:
         with self._history_lock:
@@ -154,25 +155,29 @@ class RaceStrategist:
 
     @property
     def is_configured(self) -> bool:
-        return bool(genai is not None and is_valid_api_key(self._api_key))
+        with self._client_lock:
+            return bool(genai is not None and is_valid_api_key(self._api_key))
 
     def set_api_key(self, api_key: str | None) -> bool:
         """Atualiza a chave Gemini ao vivo sem reiniciar o aplicativo."""
-        self._api_key = normalize_api_key(api_key)
-        self._client = None
-        return self.is_configured
+        with self._client_lock:
+            self._api_key = normalize_api_key(api_key)
+            self._client = None
+            return bool(genai is not None and is_valid_api_key(self._api_key))
 
     def get_api_key_masked(self) -> str:
-        return mask_api_key(self._api_key)
+        with self._client_lock:
+            return mask_api_key(self._api_key)
 
     def _get_client(self):
         if genai is None or types is None:
             raise RuntimeError("Pacote 'google-genai' nao instalado.")
-        if not self.is_configured:
-            raise RuntimeError("GEMINI_API_KEY nao configurada.")
-        if self._client is None:
-            self._client = genai.Client(api_key=self._api_key)
-        return self._client
+        with self._client_lock:
+            if not is_valid_api_key(self._api_key):
+                raise RuntimeError("GEMINI_API_KEY nao configurada.")
+            if self._client is None:
+                self._client = genai.Client(api_key=self._api_key)
+            return self._client
 
     def build_context(self, state: RaceState) -> dict[str, Any]:
         snapshot = state.to_ai_snapshot()
@@ -523,3 +528,114 @@ class RaceStrategist:
             f"{pos_prefix}volta {state.timing.current_lap}, "
             f"{fuel_txt} e {state.incidents.my_incident_count} incidentes.{mb}"
         )
+
+    def generate_post_race_debrief(
+        self,
+        session_data: dict[str, Any],
+        profile_data: dict[str, Any] | None = None,
+    ) -> str:
+        """Gera debriefing pos-corrida objetivo em 4 bullets pt-BR (Gemini ou fallback local deterministico)."""
+        kpis = SessionStore.compute_session_kpis(session_data, profile_data)
+        corners = sorted(
+            (session_data.get("corner_summary") or []),
+            key=lambda c: float(c.get("potential_gain_sec") or 0.0),
+            reverse=True,
+        )
+        top_corners = [
+            {
+                "curva": f"C{c.get('corner_id')}",
+                "ganho_s": round(float(c.get("potential_gain_sec") or 0.0), 3),
+                "melhor_s": c.get("best_time_sec"),
+                "mediana_s": c.get("median_time_sec"),
+                "apex_kph": (c.get("best_apex") or {}).get("apex_kph"),
+                "saida_kph": (c.get("best_exit") or {}).get("exit_kph"),
+            }
+            for c in corners[:3]
+        ]
+
+        if self.is_configured:
+            try:
+                client = self._get_client()
+                payload = {
+                    "car": session_data.get("car"),
+                    "track": session_data.get("track"),
+                    "session_type": session_data.get("session_type"),
+                    "environment": session_data.get("environment"),
+                    "kpis": kpis,
+                    "top_gain_corners": top_corners,
+                }
+                prompt = (
+                    "Você é um engenheiro de corrida sênior do iRacing fazendo debriefing pós-corrida. "
+                    "Com base APENAS neste JSON, escreva EXATAMENTE 4 bullets curtos e diretos em Português (pt-BR), "
+                    "começando com '• ', sem markdown extra nem emojis:\n"
+                    "1) Ritmo geral e melhor volta\n"
+                    "2) Consistência (desvio padrão σ)\n"
+                    "3) Principais curvas onde ganhar tempo\n"
+                    "4) Gestão de incidentes / pressão online vs offline\n\n"
+                    f"DADOS: {json.dumps(payload, ensure_ascii=False)}"
+                )
+                t_cfg = self._build_thinking_config()
+                cfg_kwargs: dict[str, Any] = {"temperature": 0.25, "max_output_tokens": 260}
+                if t_cfg is not None:
+                    cfg_kwargs["thinking_config"] = t_cfg
+                if types is not None:
+                    try:
+                        resp = client.models.generate_content(
+                            model=self.model,
+                            contents=prompt,
+                            config=types.GenerateContentConfig(**cfg_kwargs),
+                        )
+                    except Exception as inner_exc:
+                        if t_cfg is not None and "INVALID_ARGUMENT" in str(inner_exc):
+                            cfg_kwargs.pop("thinking_config", None)
+                            resp = client.models.generate_content(
+                                model=self.model,
+                                contents=prompt,
+                                config=types.GenerateContentConfig(**cfg_kwargs),
+                            )
+                        else:
+                            raise
+                else:
+                    resp = client.models.generate_content(model=self.model, contents=prompt)
+                txt = (getattr(resp, "text", None) or "").strip()
+                if txt:
+                    return txt
+            except Exception as exc:
+                logger.warning("Falha ao gerar debriefing Gemini (%s). Usando analise local.", exc)
+
+        # Fallback local deterministico rico e honesto (zero alucinacao, custo zero)
+        pb_s = format_lap_time(kpis["best_lap_sec"])
+        avg_s = format_lap_time(kpis["avg_clean_lap_sec"])
+        bullets: list[str] = []
+        pos_txt = (
+            f"P{kpis['final_position']}/{kpis['total_cars']}"
+            if kpis["final_position"] > 0 and kpis["total_cars"] > 0
+            else "sessão concluída"
+        )
+        bullets.append(
+            f"• Ritmo ({pos_txt}): melhor volta {pb_s} e ritmo médio limpo {avg_s} em {kpis['clean_laps']}/{kpis['total_laps']} voltas válidas."
+        )
+        sigma = kpis["consistency_sigma_sec"]
+        if sigma is not None:
+            nivel = "alta" if sigma <= 0.6 else ("moderada" if sigma <= 1.2 else "instável")
+            bullets.append(f"• Consistência {nivel}: variação σ de {sigma:.3f}s entre voltas limpas.")
+        else:
+            bullets.append("• Consistência: ainda há poucas voltas limpas para calcular o desvio padrão σ.")
+
+        if top_corners and top_corners[0]["ganho_s"] > 0.02:
+            c_txt = ", ".join(f"{c['curva']} ({c['ganho_s']:.2f}s)" for c in top_corners if c["ganho_s"] > 0.02)
+            bullets.append(
+                f"• Foco nas curvas: maior potencial em {c_txt} — total estimado de {kpis['potential_gain_total_sec']:.2f}s por volta."
+            )
+        else:
+            bullets.append("• Foco nas curvas: ritmo uniforme nos setores mapeados, sem grande perda isolada.")
+
+        inc = kpis["incidents"]
+        p_d = kpis["pressure_delta_sec"]
+        if p_d is not None:
+            p_txt = f"Online {p_d:+.2f}s vs offline"
+        else:
+            p_txt = "sem comparação online/offline suficiente ainda"
+        inc_tip = "Excelente controle de pista." if inc == 0 else ("Mantenha margem nos limites de pista." if inc <= 4 else "Priorize reduzir off-tracks para proteger o Safety Rating.")
+        bullets.append(f"• Gestão & pressão: {inc}x incidentes ({p_txt}). {inc_tip}")
+        return "\n".join(bullets)

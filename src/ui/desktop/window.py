@@ -30,6 +30,7 @@ from src.input.ptt import format_ptt_binding
 from src.rules.engine import RulesEngine
 from src.telemetry.irating_calc import format_irating_k
 from src.telemetry.state import RaceState, format_lap_time
+from src.ui.desktop.analytics_dialog import PostRaceAnalyticsDialog
 from src.ui.desktop.assets import FONT_FAMILY, load_app_fonts
 from src.ui.desktop.bo2_widgets import Bo2InputsWidget, Bo2RelativeWidget, Bo2StandingsWidget
 from src.ui.desktop.dialogs import CrashReportDialog, DiscordWelcomeDialog
@@ -187,6 +188,7 @@ class PitWallWindow(QMainWindow):
 
         self._app_icon = app_icon
         self._force_quit = False
+        self._analytics_dlg: PostRaceAnalyticsDialog | None = None
         self._tray: QSystemTrayIcon | None = None
         self._act_tray_lock: QAction | None = None
         self._init_system_tray()
@@ -245,10 +247,10 @@ class PitWallWindow(QMainWindow):
         lay.setSpacing(14)
 
         self._lbl_top_left = QLabel("PAINEL SECUNDÁRIO DO ENGENHEIRO  ·  AGUARDANDO SESSÃO")
-        lay.addWidget(self._lbl_top_left, 31)
+        lay.addWidget(self._lbl_top_left, 25)
 
         self._banner = HazardBannerWidget()
-        lay.addWidget(self._banner, 37)
+        lay.addWidget(self._banner, 34)
 
         right_box = QHBoxLayout()
         right_box.setSpacing(8)
@@ -267,6 +269,11 @@ class PitWallWindow(QMainWindow):
         self._ov_menu = self._build_overlay_menu()
         self._btn_ov.setMenu(self._ov_menu)
         right_box.addWidget(self._btn_ov)
+
+        self._btn_telemetry = QPushButton("Telemetria")
+        self._btn_telemetry.setToolTip("Minhas Corridas & Telemetria pós-corrida (funciona com o iRacing fechado)")
+        self._btn_telemetry.clicked.connect(self._open_analytics)
+        right_box.addWidget(self._btn_telemetry)
 
         self._btn_cfg = QPushButton("Config")
         self._btn_cfg.setToolTip("Configurações (Chave API, Voz, Áudio, Overlays, OBS e Alertas)")
@@ -288,7 +295,7 @@ class PitWallWindow(QMainWindow):
         self._btn_fs.clicked.connect(self.toggle_fullscreen)
         right_box.addWidget(self._btn_fs)
 
-        lay.addLayout(right_box, 32)
+        lay.addLayout(right_box, 41)
         return bar
 
     def _build_offline_ai_banner(self) -> QFrame:
@@ -767,6 +774,7 @@ class PitWallWindow(QMainWindow):
             f"QPushButton:disabled {{ background-color: #131820; color: #4e5b6e; border-color: #1f2733; }}"
         )
         self._btn_ov.setStyleSheet(hbtn_css)
+        self._btn_telemetry.setStyleSheet(hbtn_css)
         self._btn_cfg.setStyleSheet(hbtn_css)
         self._btn_help.setStyleSheet(
             f"QPushButton {{ background-color: #143247; color: #7dd3fc; border: 1px solid #2b6a94; "
@@ -942,6 +950,10 @@ class PitWallWindow(QMainWindow):
         act_cfg.triggered.connect(self._show_and_open_settings)
         menu.addAction(act_cfg)
 
+        act_tel = QAction("Minhas Corridas & Telemetria...", self)
+        act_tel.triggered.connect(self._show_and_open_analytics)
+        menu.addAction(act_tel)
+
         menu.addSeparator()
         act_quit = QAction("Sair do Apex AI", self)
         act_quit.triggered.connect(self._force_quit_app)
@@ -973,6 +985,26 @@ class PitWallWindow(QMainWindow):
             self.raise_()
             self.activateWindow()
         self._open_settings()
+
+    def _show_and_open_analytics(self) -> None:
+        if not self.isVisible():
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+        self._open_analytics()
+
+    def _open_analytics(self, _checked: bool = False) -> None:
+        if self._analytics_dlg is not None and self._analytics_dlg.isVisible():
+            self._analytics_dlg.raise_()
+            self._analytics_dlg.activateWindow()
+            return
+        dlg = PostRaceAnalyticsDialog(self.app, parent=self)
+        self._analytics_dlg = dlg
+        try:
+            dlg.exec()
+        finally:
+            self._analytics_dlg = None
+            dlg.deleteLater()
 
     def _force_quit_app(self) -> None:
         self._force_quit = True

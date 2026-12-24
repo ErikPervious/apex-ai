@@ -99,6 +99,7 @@ with tempfile.TemporaryDirectory(prefix="apex_gc_stress_") as tmp:
         dry_run_audio=True,
         enable_voice=False,
     )
+    app_logic.obs_server.local_dir = Path(tmp) / "obs"
     app_logic.strategist.set_api_key("")
     app_logic.start(enable_hotkeys=False)
 

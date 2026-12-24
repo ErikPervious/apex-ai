@@ -23,3 +23,4 @@ builds/**/*.exe
 builds/**/*.zip
 builds/**/ApexAI/
 *.spec
+apex_ai.instance.json

@@ -24,6 +24,7 @@ from src.audio.player import AudioPlayer
 from src.audio.tts_client import EdgeTTSClient, create_tts_client
 from src.audio.voice_listener import WakeWordVoiceListener
 from src.diagnostics.crash_reporter import GlobalCrashManager
+from src.diagnostics.single_instance import SingleInstanceGuard
 from src.input.hotkeys import HotkeyManager
 from src.input.ptt import PushToTalkMonitor
 from src.obs.overlay_server import OBSOverlayServer
@@ -869,14 +870,22 @@ def main() -> None:
         load_dotenv()
 
     one_shot = bool(args.ask)
+    effective_mode = args.mode or ("iracing" if is_frozen() else "auto")
     crash_manager = GlobalCrashManager(
-        mode=args.mode or ("iracing" if is_frozen() else "auto"),
+        mode=effective_mode,
         log_dir=get_user_data_dir() / "logs" / "crashes",
     )
     crash_manager.install()
+    single_instance: SingleInstanceGuard | None = None
     app: RaceEngineerApp | None = None
 
     try:
+        if not one_shot:
+            single_instance = SingleInstanceGuard(lock_file=get_user_data_dir() / "apex_ai.instance.json")
+            replaced_pids = single_instance.acquire_and_replace_previous(mode=effective_mode)
+            if replaced_pids:
+                print(f"[INSTANCIA] Instancia anterior do Apex AI encerrada (PIDs: {replaced_pids}).", flush=True)
+
         settings = load_settings(cfg_path)
         app = RaceEngineerApp(
             settings=settings,
@@ -903,6 +912,7 @@ def main() -> None:
                 app,
                 on_ready=lambda: app.start(enable_hotkeys=True),
                 crash_manager=crash_manager,
+                single_instance=single_instance,
             )
             return
 
@@ -941,6 +951,8 @@ def main() -> None:
         crash_manager.uninstall()
         if app is not None:
             app.stop()
+        if single_instance is not None:
+            single_instance.release()
 
 
 if __name__ == "__main__":

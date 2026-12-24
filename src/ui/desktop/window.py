@@ -107,6 +107,7 @@ class PitWallWindow(QMainWindow):
     _crash_report_signal = Signal(object)
     _update_available_signal = Signal(object)
     _version_pill_done_signal = Signal()
+    _external_quit_signal = Signal()
 
     def __init__(
         self,
@@ -118,6 +119,7 @@ class PitWallWindow(QMainWindow):
         self._crash_report_signal.connect(self._show_crash_dialog_on_ui_thread)
         self._update_available_signal.connect(self._show_update_dialog_on_ui_thread)
         self._version_pill_done_signal.connect(self._restore_version_pill)
+        self._external_quit_signal.connect(self._force_quit_app)
         self.app = app
         self._crash_manager = crash_manager
         self._showing_crash_dialog = False
@@ -189,6 +191,7 @@ class PitWallWindow(QMainWindow):
 
         self._app_icon = app_icon
         self._force_quit = False
+        self._tray_hint_shown = False
         self._analytics_dlg: PostRaceAnalyticsDialog | None = None
         self._tray: QSystemTrayIcon | None = None
         self._act_tray_lock: QAction | None = None
@@ -928,7 +931,12 @@ class PitWallWindow(QMainWindow):
     def _init_system_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        tray = QSystemTrayIcon(self._app_icon, self)
+        tray_icon = self._app_icon
+        if tray_icon.isNull():
+            logo_path = get_resource_path("assets", "branding", "apex_ai_logo.png")
+            if logo_path.is_file():
+                tray_icon = QIcon(str(logo_path))
+        tray = QSystemTrayIcon(tray_icon, self)
         tray.setToolTip(f"Apex AI v{__version__} — Engenheiro de Corrida")
         menu = QMenu(self)
         menu.setStyleSheet(
@@ -1007,6 +1015,9 @@ class PitWallWindow(QMainWindow):
             self._analytics_dlg = None
             dlg.deleteLater()
 
+    def request_external_quit(self) -> None:
+        self._external_quit_signal.emit()
+
     def _force_quit_app(self) -> None:
         self._force_quit = True
         qt_app = QApplication.instance()
@@ -1026,6 +1037,18 @@ class PitWallWindow(QMainWindow):
         ):
             event.ignore()
             self.hide()
+            self._tray.show()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                try:
+                    self._tray.showMessage(
+                        "Apex AI",
+                        "Continua rodando na bandeja do Windows (canto inferior direito). Clique no ícone para reabrir ou sair.",
+                        QSystemTrayIcon.MessageIcon.Information,
+                        3500,
+                    )
+                except Exception:
+                    pass
             return
         self._timer.stop()
         self._fast_inputs_timer.stop()
@@ -1036,6 +1059,10 @@ class PitWallWindow(QMainWindow):
         self.app.unregister_overlay_callback(self._on_overlays_config_updated)
         self.overlays.close_all()
         super().closeEvent(event)
+        qt_app = QApplication.instance()
+        if qt_app is not None:
+            qt_app.setQuitOnLastWindowClosed(True)
+            qt_app.quit()
 
     def _toggle_overlay(self, oid: str, checked: bool) -> None:
         self.overlays.set_overlay_enabled(oid, checked)
@@ -1645,6 +1672,7 @@ def run_desktop_app(
     app: RaceEngineerApp,
     on_ready=None,
     crash_manager: GlobalCrashManager | None = None,
+    single_instance=None,
 ) -> int:
     """Inicia a janela nativa PySide6 (inicializa Qt6/COM STA antes das threads de audio/telemetria)."""
     qt_app = QApplication.instance() or QApplication(sys.argv)
@@ -1655,6 +1683,8 @@ def run_desktop_app(
     if on_ready is not None:
         on_ready()
     win = PitWallWindow(app, crash_manager=crash_manager)
+    if single_instance is not None:
+        single_instance.set_quit_callback(win.request_external_quit)
     if win._tray is not None and QSystemTrayIcon.isSystemTrayAvailable():
         qt_app.setQuitOnLastWindowClosed(False)
     start_tray = bool((app.get_public_settings().get("ui") or {}).get("start_minimized_to_tray", False))
@@ -1667,6 +1697,8 @@ def run_desktop_app(
     try:
         return qt_app.exec()
     finally:
+        if single_instance is not None:
+            single_instance.set_quit_callback(None)
         if crash_manager is not None:
             crash_manager.set_ui_handler(None)
         app.stop()

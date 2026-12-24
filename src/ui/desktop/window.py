@@ -844,6 +844,7 @@ class PitWallWindow(QMainWindow):
             ("relative", "Relative BO2 (Cores de volta + SOF)"),
             ("spotter_rejoin", "Spotter Visual + Rejoin Helper (bo2)"),
             ("inputs", "Inputs Telemetry 60 Hz (Pedais + Volante)"),
+            ("radar", "Radar de Proximidade (Centro · Forza Style)"),
         ):
             act = QAction(lbl, self)
             act.setCheckable(True)

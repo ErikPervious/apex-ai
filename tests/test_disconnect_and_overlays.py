@@ -86,6 +86,7 @@ def test_overlays_auto_hide_when_disconnected_or_in_garage() -> None:
             "relative": {"enabled": True},
             "spotter_rejoin": {"enabled": True},
             "inputs": {"enabled": True},
+            "radar": {"enabled": True},
         },
     )
     qapp.processEvents()
@@ -112,6 +113,7 @@ def test_overlays_auto_hide_when_disconnected_or_in_garage() -> None:
     assert mgr.windows["relative"].isVisible()
     assert not mgr.windows["inputs"].isVisible()
     assert not mgr.windows["spotter_rejoin"].isVisible()
+    assert not mgr.windows["radar"].isVisible()
 
     # Entrou na pista: todos os habilitados aparecem
     current = RaceState(source="iracing", connected=True, is_on_track=True)

@@ -50,7 +50,7 @@ REGRAS ESTRITAS (ZERO ALUCINAÇÃO):
 - Se o piloto disser "box nessa volta" / "entrando no box", inclua {"name": "send_chat_macro", "params": {"macro_index": 1}} em "actions" e resuma brevemente o que está em "scheduled_pit_service".
 - Se o piloto pedir pneu de pista seca (Dry/Slick) ou chuva (Wet) no box, inclua {"name": "set_tire_compound", "params": {"compound": "dry|wet"}} junto com "change_tires".
 - Se o piloto pedir APENAS/SÓ/SOMENTE um serviço no box (ex: "apenas abastecer 50 litros" ou "só trocar os pneus"), inclua SEMPRE {"name": "clear_all", "params": {}} como PRIMEIRA ação em "actions" antes do serviço desejado para desmarcar o restante.
-- Você PODE ligar, ocultar, travar ou destravar os overlays do Monitor 1 ("standings", "relative", "spotter_rejoin", "inputs" ou "all") quando o piloto pedir.
+- Você PODE ligar, ocultar, travar ou destravar os overlays do Monitor 1 ("standings", "relative", "spotter_rejoin", "inputs", "radar" ou "all") quando o piloto pedir.
 - Só preencha "actions" se o piloto pedir explicitamente uma ação de box, chat ou overlay. Ações permitidas (WHITELIST):
   - {"name": "set_fuel", "params": {"liters": <numero 0..150>}}
   - {"name": "set_fuel_auto", "params": {}}
@@ -62,7 +62,7 @@ REGRAS ESTRITAS (ZERO ALUCINAÇÃO):
   - {"name": "fast_repair", "params": {}}
   - {"name": "clear_all", "params": {}}
   - {"name": "send_chat_macro", "params": {"macro_index": <1..15>}}
-  - {"name": "set_overlay", "params": {"target": "standings|relative|spotter_rejoin|inputs|all", "enabled": true/false}}
+  - {"name": "set_overlay", "params": {"target": "standings|relative|spotter_rejoin|inputs|radar|all", "enabled": true/false}}
   - {"name": "set_overlays_locked", "params": {"locked": true/false}}
 - Para perguntas puramente informativas ou estratégicas, mantenha "actions": [].
 """
@@ -188,7 +188,7 @@ class RaceStrategist:
                 "locked": bool(raw_ov.get("locked", True)),
                 **{
                     k: bool((raw_ov.get(k) or {}).get("enabled", False))
-                    for k in ("standings", "relative", "spotter_rejoin", "inputs")
+                    for k in ("standings", "relative", "spotter_rejoin", "inputs", "radar")
                 },
             }
         if self._lap_analyzer is not None:

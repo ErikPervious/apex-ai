@@ -14,6 +14,7 @@ from src.ui.desktop.bo2_widgets import (
     Bo2SpotterRejoinWidget,
     Bo2StandingsWidget,
 )
+from src.ui.desktop.radar_widget import ForzaRadarWidget
 
 
 DEFAULT_OVERLAY_CONFIG: dict[str, Any] = {
@@ -22,6 +23,7 @@ DEFAULT_OVERLAY_CONFIG: dict[str, Any] = {
     "relative": {"enabled": False, "x": None, "y": None, "w": 530, "h": 276},
     "spotter_rejoin": {"enabled": False, "x": None, "y": None, "w": 480, "h": 78},
     "inputs": {"enabled": False, "x": None, "y": None, "w": 540, "h": 116},
+    "radar": {"enabled": False, "x": None, "y": None, "w": 260, "h": 260, "opacity": 0.80},
 }
 
 
@@ -67,7 +69,7 @@ class OverlayContainerWindow(QWidget):
             flags |= Qt.WindowType.WindowTransparentForInput
         self.setWindowFlags(flags)
         self.setCursor(Qt.CursorShape.ArrowCursor if locked else Qt.CursorShape.OpenHandCursor)
-        if isinstance(self.content, Bo2SpotterRejoinWidget):
+        if isinstance(self.content, (Bo2SpotterRejoinWidget, ForzaRadarWidget)):
             self.content.set_preview_mode(not locked)
         if reshow and was_visible:
             self.show()
@@ -134,12 +136,14 @@ class OverlayManager:
         self.relative_widget = Bo2RelativeWidget(compact=False, cars_each_side=4)
         self.spotter_widget = Bo2SpotterRejoinWidget()
         self.inputs_widget = Bo2InputsWidget()
+        self.radar_widget = ForzaRadarWidget()
 
         self.windows: dict[str, OverlayContainerWindow] = {
             "standings": OverlayContainerWindow("standings", "STANDINGS BO2", self.standings_widget, self._handle_move),
             "relative": OverlayContainerWindow("relative", "RELATIVE BO2", self.relative_widget, self._handle_move),
             "spotter_rejoin": OverlayContainerWindow("spotter_rejoin", "SPOTTER / REJOIN", self.spotter_widget, self._handle_move),
             "inputs": OverlayContainerWindow("inputs", "INPUTS 60HZ", self.inputs_widget, self._handle_move),
+            "radar": OverlayContainerWindow("radar", "RADAR PROXIMIDADE", self.radar_widget, self._handle_move),
         }
 
         self._enabled: dict[str, bool] = {k: False for k in self.windows}
@@ -158,7 +162,9 @@ class OverlayManager:
     @staticmethod
     def _merge_config(raw: dict[str, Any]) -> dict[str, Any]:
         merged: dict[str, Any] = {"locked": bool(raw.get("locked", True))}
-        for oid in ("standings", "relative", "spotter_rejoin", "inputs"):
+        for oid in DEFAULT_OVERLAY_CONFIG:
+            if oid == "locked":
+                continue
             base = dict(DEFAULT_OVERLAY_CONFIG[oid])
             if isinstance(raw.get(oid), dict):
                 base.update(raw[oid])
@@ -174,6 +180,8 @@ class OverlayManager:
             return geo.x() + max(20, geo.width() - w - 24), geo.y() + max(20, geo.height() - h - 24)
         if oid == "spotter_rejoin":
             return geo.x() + max(20, (geo.width() - w) // 2), geo.y() + 18
+        if oid == "radar":
+            return geo.x() + max(20, (geo.width() - w) // 2), geo.y() + max(20, (geo.height() - h) // 2)
         return geo.x() + max(20, (geo.width() - w) // 2), geo.y() + max(20, geo.height() - h - 26)
 
     def _handle_move(self, oid: str, x: int, y: int) -> None:
@@ -190,7 +198,7 @@ class OverlayManager:
             return True
         if not state.connected:
             return False
-        if oid in ("inputs", "spotter_rejoin") and not state.is_on_track:
+        if oid in ("inputs", "spotter_rejoin", "radar") and not state.is_on_track:
             return False
         return True
 
@@ -216,6 +224,8 @@ class OverlayManager:
                 x, y = self._default_position(oid, w, h)
             win.move(int(x), int(y))
             win.set_locked(self._locked)
+            if oid == "radar":
+                self.radar_widget.set_radar_opacity(float(ocfg.get("opacity", 0.80)))
             self._enabled[oid] = bool(ocfg.get("enabled", False))
         self._sync_visibility(state)
 
@@ -256,10 +266,10 @@ class OverlayManager:
         return any(self._enabled.values())
 
     def _tick_fast(self) -> None:
-        if not (self._enabled.get("inputs") or self._enabled.get("spotter_rejoin")):
+        if not (self._enabled.get("inputs") or self._enabled.get("spotter_rejoin") or self._enabled.get("radar")):
             return
         state = self._get_state()
-        for oid in ("inputs", "spotter_rejoin"):
+        for oid in ("inputs", "spotter_rejoin", "radar"):
             win = self.windows[oid]
             want = self._should_show_overlay(oid, state)
             if want and not win.isVisible():
@@ -275,6 +285,8 @@ class OverlayManager:
                 self.inputs_widget.clear()
         if self._enabled.get("spotter_rejoin") and self.windows["spotter_rejoin"].isVisible():
             self.spotter_widget.set_state(state)
+        if self._enabled.get("radar") and self.windows["radar"].isVisible():
+            self.radar_widget.set_state(state)
 
     def _tick_slow(self) -> None:
         state = self._get_state()

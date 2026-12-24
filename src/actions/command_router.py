@@ -10,12 +10,13 @@ from src.actions.pit_controller import PitController
 from src.telemetry.state import RaceState, decode_pit_service_plan
 
 
-VALID_OVERLAY_IDS = ("standings", "relative", "spotter_rejoin", "inputs")
+VALID_OVERLAY_IDS = ("standings", "relative", "spotter_rejoin", "inputs", "radar")
 OVERLAY_LABELS = {
     "standings": "overlay de grid",
     "relative": "overlay de relative",
     "spotter_rejoin": "overlay de spotter e rejoin",
     "inputs": "overlay de inputs",
+    "radar": "radar de proximidade",
     "all": "todos os overlays",
 }
 
@@ -315,11 +316,13 @@ class CommandRouter:
             targets.append("spotter_rejoin")
         if any(w in norm for w in ("inputs", "input", "pedais", "pedal")):
             targets.append("inputs")
+        if any(w in norm for w in ("radar", "proximidade")):
+            targets.append("radar")
 
         if targets:
             # Evita falso positivo em perguntas sem mencao de overlay/tela quando fala de "volante" ou similar
             if has_overlay_word or any(
-                w in norm for w in ("grid", "standing", "standings", "relative", "relativo", "spotter", "rejoin", "inputs", "pedais", "tela")
+                w in norm for w in ("grid", "standing", "standings", "relative", "relativo", "spotter", "rejoin", "inputs", "pedais", "radar", "proximidade", "tela")
             ):
                 return [CommandAction("set_overlay", {"target": t, "enabled": enabled}) for t in targets]
             return []

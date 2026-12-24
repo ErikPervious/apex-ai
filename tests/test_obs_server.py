@@ -143,7 +143,7 @@ def test_app_toggles_obs_server_and_persists_port(tmp_path: Path) -> None:
 
 def test_sync_local_obs_files_idempotent(tmp_path: Path) -> None:
     paths = sync_local_obs_files(port=4747, target_dir=tmp_path)
-    assert set(paths.keys()) == {"standings", "relative", "inputs", "spotter"}
+    assert set(paths.keys()) == {"standings", "relative", "inputs", "spotter", "radar"}
     for p in paths.values():
         assert p.is_file()
 

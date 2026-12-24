@@ -27,6 +27,7 @@ OBS_OVERLAY_SPECS: tuple[tuple[str, str, int, int], ...] = (
     ("relative", "Relative BO2 (Cores de volta + SOF)", 530, 276),
     ("inputs", "Inputs Telemetry 60 Hz (Pedais + RPM + Volante)", 540, 116),
     ("spotter", "Spotter Visual + Rejoin Helper", 480, 78),
+    ("radar", "Radar de Proximidade (Forza Style)", 260, 260),
 )
 
 
@@ -43,7 +44,7 @@ def _serialize_rival(r: RivalInfo) -> dict[str, Any]:
         "ir_k": format_irating_k(r.irating),
         "ir_delta": r.irating_delta,
         "gap_leader": round(r.gap_to_leader_sec, 1) if r.gap_to_leader_sec is not None else None,
-        "gap_player": round(r.gap_to_player_sec, 1) if r.gap_to_player_sec is not None else None,
+        "gap_player": round(r.gap_to_player_sec, 2) if r.gap_to_player_sec is not None else None,
         "last": format_lap_time(r.last_lap_time_sec) if r.last_lap_time_sec else "-:--.---",
         "last_sec": round(r.last_lap_time_sec, 3) if r.last_lap_time_sec else None,
         "tire": r.tire_compound or "D",
@@ -643,11 +644,99 @@ def _html_index(port: int) -> str:
     )
 
 
+def _html_radar(api_base: str = "", asset_base: str = "/assets") -> str:
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+{_shared_css(asset_base)}
+canvas {{ width:100%; height:100%; display:block; }}
+</style></head><body><canvas id="c"></canvas><script>
+{_shared_js_helpers(api_base, asset_base)}
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+function drawCar(cx, cy, cw, ch, cTop, cBot, brd, isPlayer) {{
+  const x = cx - cw/2, y = cy - ch/2, r = cw * 0.28;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.beginPath(); ctx.roundRect(x, y+1.8, cw, ch, r); ctx.fill();
+  const g = ctx.createLinearGradient(x, y, x+cw, y+ch);
+  g.addColorStop(0, cTop); g.addColorStop(1, cBot);
+  ctx.fillStyle = g; ctx.strokeStyle = brd; ctx.lineWidth = isPlayer ? 2.2 : 1.9;
+  ctx.beginPath(); ctx.roundRect(x, y, cw, ch, r); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = isPlayer ? 'rgba(224,242,254,0.58)' : 'rgba(12,22,36,0.52)';
+  ctx.beginPath(); ctx.roundRect(cx-cw*0.32, cy-ch*0.26, cw*0.64, ch*0.22, cw*0.10); ctx.fill();
+  ctx.restore();
+}}
+function drawCone(cx, cy, inner, reach, hh, side, danger) {{
+  const s = side === 'left' ? -1 : 1;
+  const bx = cx + s*inner, mx = bx + s*reach*0.56, tx = bx + s*reach;
+  const g = ctx.createLinearGradient(bx, cy, tx, cy);
+  if (danger) {{
+    g.addColorStop(0, 'rgba(239,68,68,0.68)'); g.addColorStop(0.55, 'rgba(244,63,94,0.46)'); g.addColorStop(1, 'rgba(239,68,68,0.06)');
+  }} else {{
+    g.addColorStop(0, 'rgba(245,158,11,0.60)'); g.addColorStop(0.55, 'rgba(239,68,68,0.34)'); g.addColorStop(1, 'rgba(245,158,11,0.05)');
+  }}
+  ctx.fillStyle = g; ctx.beginPath();
+  ctx.moveTo(bx, cy-hh*0.28); ctx.lineTo(mx, cy-hh); ctx.lineTo(tx, cy); ctx.lineTo(mx, cy+hh); ctx.lineTo(bx, cy+hh*0.28);
+  ctx.closePath(); ctx.fill();
+}}
+function renderState(st) {{
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 260, h = cv.clientHeight || 260;
+  const rw = Math.round(w * dpr), rh = Math.round(h * dpr);
+  if (cv.width !== rw || cv.height !== rh) {{ cv.width = rw; cv.height = rh; }}
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const lr = st.car_left_right || 0;
+  let wl = [2,4,5].includes(lr), wr = [3,4,6].includes(lr);
+  let dl = [4,5].includes(lr), dr = [4,6].includes(lr);
+  const blips = [];
+  if (PREVIEW && (!st.connected || !st.is_on_track)) {{
+    wl = true; wr = true; dl = true; dr = false;
+    blips.push({{side:'left', lane:1, gap:0.06, sev:'danger'}});
+    blips.push({{side:'right', lane:1, gap:0.14, sev:'near'}});
+  }} else {{
+    if (!st.connected || !st.is_on_track) return;
+    if (lr === 2) blips.push({{side:'left', lane:1, gap:0, sev:'danger'}});
+    else if (lr === 3) blips.push({{side:'right', lane:1, gap:0, sev:'danger'}});
+    else if (lr === 4) {{ blips.push({{side:'left', lane:1, gap:0, sev:'danger'}}); blips.push({{side:'right', lane:1, gap:0, sev:'danger'}}); }}
+    else if (lr === 5) {{ blips.push({{side:'left', lane:1, gap:0, sev:'danger'}}); blips.push({{side:'left', lane:2, gap:-0.06, sev:'danger'}}); }}
+    else if (lr === 6) {{ blips.push({{side:'right', lane:1, gap:0, sev:'danger'}}); blips.push({{side:'right', lane:2, gap:-0.06, sev:'danger'}}); }}
+    const near = (st.relative||[]).filter(r => !r.is_player && !r.in_pit && !r.towing && r.gap_player !== null && Math.abs(r.gap_player) <= 1.2)
+      .sort((a,b) => Math.abs(a.gap_player) - Math.abs(b.gap_player));
+    let skip = lr === 2 || lr === 3 ? 1 : ([4,5,6].includes(lr) ? 2 : 0);
+    near.slice(0,4).forEach((r, idx) => {{
+      const g = r.gap_player, ag = Math.abs(g);
+      if (skip > 0 && ag < 0.35) {{ skip--; return; }}
+      const sev = ag < 0.2 ? 'danger' : (ag <= 0.5 ? 'near' : 'far');
+      let side = ag < 0.22 || ag >= 0.45 ? 'center' : ((wl && !wr) ? 'right' : ((wr && !wl) ? 'left' : (idx%2===0 ? 'left' : 'right')));
+      blips.push({{side, lane:1, gap:g, sev}});
+    }});
+  }}
+  if (!blips.length && !wl && !wr) return;
+  ctx.globalAlpha = 0.85;
+  const cx = w/2, cy = h/2, sc = Math.min(w, h)/260, cw = 34*sc, ch = 66*sc;
+  if (wl) drawCone(cx, cy, cw*0.56, 88*sc, 92*sc, 'left', dl);
+  if (wr) drawCone(cx, cy, cw*0.56, 88*sc, 92*sc, 'right', dr);
+  blips.forEach(b => {{
+    let by = cy - Math.max(-1, Math.min(1, b.gap/1.2)) * (h*0.34);
+    let bx = cx;
+    if (b.side === 'left') bx = cx - (cw*1.18 + (b.lane-1)*cw*1.12);
+    else if (b.side === 'right') bx = cx + (cw*1.18 + (b.lane-1)*cw*1.12);
+    else if (Math.abs(by-cy) < ch*1.05) by = b.gap >= 0 ? cy - ch*1.12 : cy + ch*1.12;
+    const cols = b.sev==='danger' ? ['#f87171','#dc2626','#450a0a'] : (b.sev==='near' ? ['#fbbf24','#d97706','#451a03'] : ['#ffffff','#cbd5e1','#1e293b']);
+    drawCar(bx, by, cw*0.96, ch*0.96, cols[0], cols[1], cols[2], false);
+  }});
+  drawCar(cx, cy, cw, ch, '#38bdf8', '#0284c7', '#082f49', true);
+}}
+startLoop(renderState, () => ctx.clearRect(0, 0, cv.width, cv.height), 33);
+</script></body></html>"""
+
+
 _OVERLAY_RENDERERS: dict[str, Callable[[str, str], str]] = {
     "standings": _html_standings,
     "relative": _html_relative,
     "inputs": _html_inputs,
     "spotter": _html_spotter,
+    "radar": _html_radar,
 }
 
 

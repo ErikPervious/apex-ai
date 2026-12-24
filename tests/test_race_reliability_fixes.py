@@ -202,6 +202,7 @@ def test_rules_engine_no_false_alerts_in_garage_grid_or_practice() -> None:
         session_type="Race",
         speed_kph=160.0,
         active_flags=["blue"],
+        timing=TimingState(current_lap=3, laps_completed=2),
         rival_ahead=rival_p2_pit,
         rivals=[rival_p1_already_pit, rival_p2_pit],
     )

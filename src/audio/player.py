@@ -46,6 +46,8 @@ class _QueuedAudio:
     text: str | None = field(default=None, compare=False)
     sample_rate: int = field(default=24000, compare=False)
     on_audio_ready: Callable[[int], None] | None = field(default=None, compare=False)
+    created_at: float = field(default_factory=time.monotonic, compare=False)
+    max_age_sec: float | None = field(default=None, compare=False)
 
 
 class AudioPlayer:
@@ -278,6 +280,7 @@ class AudioPlayer:
         cooldown_sec: float = 0.0,
         category: str = "ai",
         on_audio_ready: Callable[[int], None] | None = None,
+        max_age_sec: float | None = None,
     ) -> bool:
         item_key = key or f"tts:{hash(text)}"
         bypass = category == "ai" or cooldown_sec <= 0.0
@@ -294,6 +297,8 @@ class AudioPlayer:
                 text=text,
                 sample_rate=self.tts_client.sample_rate if self.tts_client else self.sample_rate,
                 on_audio_ready=on_audio_ready,
+                created_at=time.monotonic(),
+                max_age_sec=max_age_sec,
             )
         )
         return True
@@ -304,6 +309,12 @@ class AudioPlayer:
             if item is None or item.kind == "stop":
                 self._queue.task_done()
                 break
+
+            if item.max_age_sec is not None and (time.monotonic() - item.created_at) > item.max_age_sec:
+                with self._lock:
+                    self._pending_keys.discard(item.key)
+                self._queue.task_done()
+                continue
 
             try:
                 self._is_speaking = True

@@ -476,7 +476,7 @@ class RaceEngineerApp:
                     self.strategist.clear_history()
                 last_session_key = cur_key
 
-                callout = self.lap_analyzer.record_frame(state)
+                callout = self.lap_analyzer.record_frame(state, suppress_callout=self.audio.is_speaking)
                 if callout is not None and self.rules.is_rule_enabled("corner_coaching"):
                     self.audio.enqueue_tts(
                         text=callout.message,
@@ -484,6 +484,7 @@ class RaceEngineerApp:
                         priority=AlertPriority.LOW,
                         cooldown_sec=30.0,
                         category="coach",
+                        max_age_sec=2.5,
                     )
                     self.add_race_control_event(f"COACH C{callout.corner_id} ({callout.delta_sec:+.1f}s)")
 

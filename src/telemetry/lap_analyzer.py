@@ -204,7 +204,7 @@ class LapCornerAnalyzer:
             self._session_file = None
             self._radio_file = None
 
-    def record_frame(self, state: RaceState) -> CoachingCallout | None:
+    def record_frame(self, state: RaceState, *, suppress_callout: bool = False) -> CoachingCallout | None:
         """Registra um frame (60 Hz) e retorna um CoachingCallout apenas em desvios relevantes."""
         if not state.connected:
             return None
@@ -353,9 +353,9 @@ class LapCornerAnalyzer:
                         self._evaluated_corners_this_lap.add(corner.corner_id)
                         cpass = self._analyze_corner_pass(corner, self._current_samples, eff_lap_num)
                         if cpass is not None:
-                            callout = self._evaluate_live_callout(cpass, state)
-                            if cpass.clean:
-                                self._history_by_corner.setdefault(corner.corner_id, []).append(cpass)
+                            if not suppress_callout:
+                                callout = self._evaluate_live_callout(cpass, state)
+                            self._record_corner_history(corner.corner_id, cpass)
                             break
 
             self._last_dist_pct = dist
@@ -408,7 +408,7 @@ class LapCornerAnalyzer:
                 if cpass is not None:
                     lap_corners.append(cpass)
                     if corner.corner_id not in self._evaluated_corners_this_lap and cpass.clean and not self._current_lap_had_pit:
-                        self._history_by_corner.setdefault(corner.corner_id, []).append(cpass)
+                        self._record_corner_history(corner.corner_id, cpass, lap_time_sec=lap_time if full_lap else None)
 
         fuel_used = None
         if self._lap_start_fuel is not None and not self._current_lap_had_pit and full_lap:
@@ -504,20 +504,27 @@ class LapCornerAnalyzer:
             if m_idx - entry_idx < 3:
                 entry_idx = max(1, m_idx - 5)
 
-            # Ponto de saida: avanca apos o apex ate retomar velocidade (4% a 8% da pista)
-            exit_idx = min(bins - 2, m_idx + 8)
-            for fwd in range(4, 15):
+            # Ponto de saida curto apos o apex (~1-2s) para feedback imediato logo ao sair da curva
+            exit_idx = min(bins - 2, m_idx + 6)
+            for fwd in range(2, 7):
                 j = m_idx + fwd
                 if j >= bins - 1:
                     break
                 exit_idx = j
-                if smooth[j] >= smooth[m_idx] + 35.0 or (j + 1 < bins and smooth[j + 1] < smooth[j] - 2.0):
+                if smooth[j] >= smooth[m_idx] + 22.0 or (j + 1 < bins and smooth[j + 1] < smooth[j] - 2.0):
                     break
 
             if corners and (entry_idx / bins) < corners[-1].exit_end_pct:
-                entry_idx = int(corners[-1].exit_end_pct * bins)
-            if exit_idx <= entry_idx + 2:
-                exit_idx = min(bins - 2, entry_idx + 5)
+                clamped_entry = round(corners[-1].exit_end_pct * bins)
+                entry_idx = min(m_idx - 1, clamped_entry)
+            entry_idx = max(0, min(entry_idx, m_idx - 1))
+            if exit_idx <= m_idx:
+                exit_idx = min(bins - 1, m_idx + 1)
+            if exit_idx <= entry_idx + 1:
+                exit_idx = min(bins - 1, entry_idx + 2)
+            # Invariante estrita: entry_idx < m_idx < exit_idx
+            if not (entry_idx < m_idx < exit_idx):
+                continue
 
             corners.append(
                 CornerDef(
@@ -530,7 +537,19 @@ class LapCornerAnalyzer:
                     ref_exit_speed_kph=round(smooth[exit_idx], 1),
                 )
             )
-        return corners
+        # Renumera de forma continua caso algum pico de borda tenha sido ignorado
+        return [
+            CornerDef(
+                corner_id=idx,
+                entry_start_pct=c.entry_start_pct,
+                apex_pct=c.apex_pct,
+                exit_end_pct=c.exit_end_pct,
+                ref_entry_speed_kph=c.ref_entry_speed_kph,
+                ref_apex_speed_kph=c.ref_apex_speed_kph,
+                ref_exit_speed_kph=c.ref_exit_speed_kph,
+            )
+            for idx, c in enumerate(corners, start=1)
+        ]
 
     @staticmethod
     def _analyze_corner_pass(
@@ -585,6 +604,21 @@ class LapCornerAnalyzer:
             clean=clean,
         )
 
+    def _record_corner_history(self, corner_id: int, cpass: CornerPass, lap_time_sec: float | None = None) -> None:
+        """Adiciona passagem limpa a baseline ignorando outliers de incidente/trafego."""
+        if not cpass.clean:
+            return
+        if lap_time_sec is not None:
+            known_best = [l.lap_time_sec for l in self._laps if l.clean and l.lap_time_sec and l.lap_time_sec > 15.0]
+            if known_best and lap_time_sec > min(known_best) * 1.12:
+                return
+        hist = self._history_by_corner.get(corner_id, [])
+        if len(hist) >= 1:
+            fastest_seg = min(h.segment_time_sec for h in hist)
+            if cpass.segment_time_sec > fastest_seg * 1.35:
+                return
+        self._history_by_corner.setdefault(corner_id, []).append(cpass)
+
     def _evaluate_live_callout(self, cpass: CornerPass, state: RaceState) -> CoachingCallout | None:
         """Dispara aviso no radio APENAS se fugir muito do padrao (com cooldown e filtro de trafego)."""
         if not self.enabled or not cpass.clean:
@@ -623,20 +657,20 @@ class LapCornerAnalyzer:
         if delta <= self.gain_threshold_sec or (cpass.exit_speed_kph >= base_exit + 6.0 and delta <= -0.15):
             dec = abs(delta)
             if cpass.exit_speed_kph >= base_exit + 4.0:
-                msg = f"Ótima curva {cpass.corner_id}! Ganhou {dec:.1f} segundos saindo a {cpass.exit_speed_kph:.0f} por hora."
+                msg = f"Ótima passagem nessa curva! Ganhou {dec:.1f} segundos saindo a {cpass.exit_speed_kph:.0f} por hora."
             else:
-                msg = f"Excelente curva {cpass.corner_id}! {dec:.1f} segundos mais rápido que o seu padrão."
+                msg = f"Boa passagem nessa curva! {dec:.1f} segundos mais rápido que o seu padrão."
             callout = CoachingCallout(cpass.corner_id, "gain", delta, msg, time.time())
 
         elif delta >= self.loss_threshold_sec and not in_close_traffic:
             if cpass.abs_ratio >= 0.25:
-                msg = f"Curva {cpass.corner_id}: perdeu {delta:.1f} segundos, entrou forte no ABS na freada."
+                msg = f"Nessa última curva perdeu {delta:.1f} segundos, entrou forte no ABS na freada."
             elif cpass.apex_speed_kph <= base_apex - 7.0:
-                msg = f"Curva {cpass.corner_id}: perdeu {delta:.1f} segundos no apex, dá para carregar mais velocidade."
+                msg = f"Nessa última curva perdeu {delta:.1f} segundos no apex, dá para carregar mais velocidade."
             elif cpass.exit_speed_kph <= base_exit - 6.0:
-                msg = f"Curva {cpass.corner_id}: perdeu {delta:.1f} segundos na saída, atrase menos o acelerador."
+                msg = f"Nessa última curva perdeu {delta:.1f} segundos na saída, atrase menos o acelerador."
             else:
-                msg = f"Curva {cpass.corner_id}: saiu do seu padrão, perdeu {delta:.1f} segundos nessa passagem."
+                msg = f"Nessa última curva saiu do seu padrão, perdeu {delta:.1f} segundos."
             callout = CoachingCallout(cpass.corner_id, "loss", delta, msg, time.time())
 
         if callout is not None:

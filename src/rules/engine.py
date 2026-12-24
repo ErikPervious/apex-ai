@@ -238,16 +238,20 @@ class RulesEngine:
 
         cur_flags = set(state.active_flags)
         new_flags = cur_flags - self._last_flags
+        blue_gate_open = not is_race_session or state.timing.laps_completed >= 1
         if is_driving:
             if new_flags & {"yellow", "yellow_waving", "caution", "caution_waving"}:
                 self._emit(events, "yellow_flag", "Bandeira amarela na pista")
-            if "blue" in new_flags:
+            if "blue" in new_flags and blue_gate_open:
                 self._emit(events, "blue_flag", "Bandeira azul ativa")
             if "white" in new_flags:
                 self._emit(events, "white_flag", "Bandeira branca (ultima volta)")
         if state.is_on_track and "black" in new_flags:
             self._emit(events, "black_flag", "Bandeira preta recebida")
-        self._last_flags = cur_flags
+        committed_flags = set(cur_flags)
+        if not blue_gate_open:
+            committed_flags.discard("blue")
+        self._last_flags = committed_flags
 
         if on_track:
             self._abs_samples.append(state.incidents.brake_abs_active)

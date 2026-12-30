@@ -23,7 +23,7 @@ import yaml
 from src.actions.auto_fuel import AutoFuelConfig, AutoFuelController
 from src.actions.command_router import CommandAction, REVERSIBLE_ACTION_DOMAINS, UI_TAB_LABELS
 from src.actions.pit_controller import PitController
-from src.ai.env_config import save_env_api_key, save_gemini_api_key
+from src.ai.env_config import api_key_id, normalize_api_key, normalize_api_keys, save_env_api_keys
 from src.ai.providers import PROVIDER_MAP, normalize_provider_priority, validate_ollama_base_url
 from src.ai.strategist import RaceStrategist
 from src.audio.alerts import AlertPriority
@@ -169,6 +169,20 @@ def migrate_settings_for_offline_voice(settings: dict[str, Any]) -> bool:
 
     settings["settings_schema_version"] = SETTINGS_SCHEMA_VERSION
     return True
+
+
+def _apply_key_patch(keys: list[str], patch: dict[str, Any]) -> list[str]:
+    """Aplica o pedido da interface: api_key troca/remove a 1a chave; add_keys e remove_key_ids editam a lista."""
+    result = list(keys)
+    if "api_key" in patch:
+        result[:1] = [normalize_api_key(str(patch.get("api_key") or ""))]
+    remove_ids = patch.get("remove_key_ids")
+    if isinstance(remove_ids, list):
+        result = [k for k in result if api_key_id(k) not in remove_ids]
+    add_keys = patch.get("add_keys")
+    if isinstance(add_keys, list):
+        result += [str(k or "") for k in add_keys]
+    return normalize_api_keys(result)
 
 
 class RaceEngineerApp:
@@ -1340,24 +1354,22 @@ class RaceEngineerApp:
             if isinstance(ai_patch, dict):
                 ai_cfg = self.settings.setdefault("ai", {})
                 keys_changed = False
-                keys_saved = 0
-                keys_removed = 0
                 new_priority: list[str] | None = None
                 if "provider_priority" in ai_patch and isinstance(ai_patch.get("provider_priority"), list):
                     new_priority = normalize_provider_priority(ai_patch.get("provider_priority"))
                     ai_cfg["provider_priority"] = list(new_priority)
 
                 new_prov_cfgs: dict[str, dict[str, Any]] = {}
-                new_prov_keys: dict[str, str] = {}
+                new_prov_keys: dict[str, str | list[str]] = {}
+
+                def _update_keys(pid: str, key_patch: dict[str, Any]) -> None:
+                    nonlocal keys_changed
+                    new_keys = _apply_key_patch(self.strategist.get_provider_keys(pid), key_patch)
+                    new_prov_keys[pid] = save_env_api_keys(PROVIDER_MAP[pid].env_var, new_keys, self.env_path)
+                    keys_changed = True
 
                 if "api_key" in ai_patch:
-                    clean_key = save_gemini_api_key(str(ai_patch.get("api_key") or ""), self.env_path)
-                    new_prov_keys["gemini"] = clean_key
-                    keys_changed = True
-                    if clean_key:
-                        keys_saved += 1
-                    else:
-                        keys_removed += 1
+                    _update_keys("gemini", {"api_key": ai_patch.get("api_key")})
 
                 raw_provs = ai_patch.get("providers")
                 if isinstance(raw_provs, dict):
@@ -1392,14 +1404,8 @@ class RaceEngineerApp:
                         if cfg_update:
                             new_prov_cfgs[pid_clean] = cfg_update
                         # SEGURANCA: chaves NUNCA entram em settings.yaml; apenas .env
-                        if "api_key" in p_patch and spec.env_var:
-                            clean_k = save_env_api_key(spec.env_var, str(p_patch.get("api_key") or ""), self.env_path)
-                            new_prov_keys[pid_clean] = clean_k
-                            keys_changed = True
-                            if clean_k:
-                                keys_saved += 1
-                            else:
-                                keys_removed += 1
+                        if spec.env_var and any(f in p_patch for f in ("api_key", "add_keys", "remove_key_ids")):
+                            _update_keys(pid_clean, p_patch)
 
                 if new_priority is not None or new_prov_cfgs or new_prov_keys:
                     self.strategist.configure_providers(

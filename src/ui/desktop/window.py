@@ -29,7 +29,7 @@ from src.diagnostics.gc_guard import QtMainThreadGCGuard
 from src.input.ptt import format_ptt_binding
 from src.rules.engine import RulesEngine
 from src.telemetry.irating_calc import format_irating_k
-from src.telemetry.state import RaceState, format_lap_time
+from src.telemetry.state import RaceState, format_lap_time, fuel_lasts_to_finish
 from src.ui.desktop.analytics_dialog import PostRaceAnalyticsDialog
 from src.ui.desktop.assets import load_app_fonts
 from src.ui.desktop.bo2_widgets import Bo2InputsWidget, Bo2RelativeWidget, Bo2StandingsWidget
@@ -1414,7 +1414,11 @@ class PitWallWindow(QMainWindow):
             if laps_rem is not None
             else f"PISTA: {state.track_name.upper()}"
         )
-        crit_fuel = laps_rem is not None and laps_rem <= self.app.rules.config.low_fuel_laps_critical
+        crit_fuel = (
+            laps_rem is not None
+            and laps_rem <= self.app.rules.config.low_fuel_laps_critical
+            and not fuel_lasts_to_finish(state)
+        )
         if not is_conn:
             self._banner.set_banner(
                 "offline",

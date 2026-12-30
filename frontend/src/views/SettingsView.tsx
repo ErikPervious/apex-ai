@@ -97,8 +97,8 @@ export const SettingsView: React.FC<{
   const [controllers, setControllers] = useState<ControllerDev[]>([]);
   const [pttFormatted, setPttFormatted] = useState('');
   const [aiPriority, setAiPriority] = useState<string[]>(['groq', 'gemini', 'openrouter', 'xai', 'openai', 'ollama']);
-  const [aiKeyDrafts, setAiKeyDrafts] = useState<Record<string, string>>({});
-  const [aiDirtyKeys, setAiDirtyKeys] = useState<Record<string, boolean>>({});
+  const [aiNewKeys, setAiNewKeys] = useState<Record<string, string[]>>({});
+  const [aiRemovedKeyIds, setAiRemovedKeyIds] = useState<Record<string, string[]>>({});
   const [aiModelDrafts, setAiModelDrafts] = useState<Record<string, string>>({});
   const [aiEnabledDrafts, setAiEnabledDrafts] = useState<Record<string, boolean>>({});
   const [aiBaseUrlDrafts, setAiBaseUrlDrafts] = useState<Record<string, string>>({});
@@ -192,6 +192,19 @@ export const SettingsView: React.FC<{
     });
   }, []);
 
+  // Mantem ao vivo o estado das chaves (em uso / em espera) sem tocar no que esta sendo editado
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      fetch('/api/settings')
+        .then((r) => r.json())
+        .then((s) => {
+          if (s?.ai) setCfg((prev: any) => (prev ? { ...prev, ai: s.ai } : prev));
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   if (!cfg) {
     return (
       <div className="h-full flex items-center justify-center text-[13px] text-app-muted">
@@ -219,10 +232,12 @@ export const SettingsView: React.FC<{
     });
   };
 
-  const clearProviderKey = (pid: string) => {
-    setAiKeyDrafts((prev) => ({ ...prev, [pid]: '' }));
-    setAiDirtyKeys((prev) => ({ ...prev, [pid]: true }));
-    setSavedMsg('Remoção de chave pendente — clique em Salvar e Aplicar.');
+  const toggleRemoveAiKey = (pid: string, keyId: string) => {
+    setAiRemovedKeyIds((prev) => {
+      const cur = prev[pid] ?? [];
+      const next = cur.includes(keyId) ? cur.filter((id) => id !== keyId) : [...cur, keyId];
+      return { ...prev, [pid]: next };
+    });
   };
 
   const capturePtt = async () => {
@@ -327,9 +342,10 @@ export const SettingsView: React.FC<{
       if (p.id === 'ollama') {
         entry.base_url = (aiBaseUrlDrafts[p.id] ?? p.base_url).trim();
       }
-      if (aiDirtyKeys[p.id] && p.requires_api_key) {
-        entry.api_key = (aiKeyDrafts[p.id] ?? '').trim();
-      }
+      const addKeys = (aiNewKeys[p.id] ?? []).map((k) => k.trim()).filter(Boolean);
+      const removeIds = aiRemovedKeyIds[p.id] ?? [];
+      if (addKeys.length > 0) entry.add_keys = addKeys;
+      if (removeIds.length > 0) entry.remove_key_ids = removeIds;
       aiProvidersPayload[p.id] = entry;
     }
     payload.ai = {
@@ -348,8 +364,8 @@ export const SettingsView: React.FC<{
     if (selectedVoiceId && selectedVoiceId !== prevVoiceId) {
       await onSelectVoice(selectedVoiceId);
     }
-    setAiDirtyKeys({});
-    setAiKeyDrafts({});
+    setAiNewKeys({});
+    setAiRemovedKeyIds({});
     setAiSaveSeq((n) => n + 1);
     setSavedMsg('Configurações salvas e aplicadas ao vivo.');
     window.setTimeout(() => setSavedMsg(''), 2800);
@@ -780,8 +796,8 @@ export const SettingsView: React.FC<{
         priority={aiPriority}
         activeLabel={String(cfg.ai?.active_provider_label || '')}
         configuredCount={Number(cfg.ai?.configured_count || 0)}
-        keyDrafts={aiKeyDrafts}
-        dirtyKeys={aiDirtyKeys}
+        newKeys={aiNewKeys}
+        removedKeyIds={aiRemovedKeyIds}
         modelDrafts={aiModelDrafts}
         enabledDrafts={aiEnabledDrafts}
         baseUrlDrafts={aiBaseUrlDrafts}
@@ -790,11 +806,8 @@ export const SettingsView: React.FC<{
         onToggleEnabled={(pid, en) => setAiEnabledDrafts((prev) => ({ ...prev, [pid]: en }))}
         onChangeModel={(pid, model) => setAiModelDrafts((prev) => ({ ...prev, [pid]: model }))}
         onChangeBaseUrl={(pid, url) => setAiBaseUrlDrafts((prev) => ({ ...prev, [pid]: url }))}
-        onChangeKey={(pid, val) => {
-          setAiKeyDrafts((prev) => ({ ...prev, [pid]: val }));
-          setAiDirtyKeys((prev) => ({ ...prev, [pid]: true }));
-        }}
-        onClearKey={clearProviderKey}
+        onChangeNewKeys={(pid, keys) => setAiNewKeys((prev) => ({ ...prev, [pid]: keys }))}
+        onToggleRemoveKey={toggleRemoveAiKey}
         onOpenUrl={onOpenUrl}
         saveSeq={aiSaveSeq}
       />

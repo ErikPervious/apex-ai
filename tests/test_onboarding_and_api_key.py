@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
+import venv
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
+import pytest
 import yaml
 
 from src.ai.env_config import mask_api_key, save_gemini_api_key
@@ -121,6 +126,35 @@ def test_bat_launcher_crlf_and_python_download_guidance() -> None:
     text = bat_bytes.decode("utf-8")
     assert "https://www.python.org/downloads/windows/" in text
     assert "Add python.exe to PATH" in text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="launcher .bat so existe no Windows")
+@pytest.mark.parametrize("has_env", [True, False])
+def test_bat_launcher_runs_until_the_app_starts(tmp_path: Path, has_env: bool) -> None:
+    """Executa o .bat de verdade: um ')' sem escape dentro de um bloco if derruba o cmd antes de abrir o app."""
+    for name in ("abrir_engenheiro.bat", "abrir_engenheiro_mock.bat"):
+        shutil.copy(name, tmp_path / name)
+    for rel in ("src/__init__.py", "config/settings.yaml", "requirements.txt"):
+        (tmp_path / rel).parent.mkdir(exist_ok=True)
+        (tmp_path / rel).write_text("", encoding="utf-8")
+    (tmp_path / "src/preflight.py").write_text("", encoding="utf-8")
+    (tmp_path / "src/main.py").write_text("import sys; print('APP', *sys.argv[1:])", encoding="utf-8")
+    if has_env:
+        (tmp_path / ".env").write_text("", encoding="utf-8")
+    venv.create(tmp_path / ".venv", with_pip=False)
+
+    result = subprocess.run(
+        ["cmd.exe", "/d", "/c", str(tmp_path / "abrir_engenheiro_mock.bat")],
+        cwd=tmp_path,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+    )
+
+    output = result.stdout.decode("utf-8", errors="replace")
+    assert result.returncode == 0, output + result.stderr.decode("utf-8", errors="replace")
+    assert "APP --mode mock" in output
+    assert ("Ollama local - em Configuracoes!" in output) is not has_env
 
 
 def test_help_guide_dialog_pages_images_and_audio_demos(tmp_path: Path, monkeypatch) -> None:

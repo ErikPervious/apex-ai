@@ -721,6 +721,13 @@ def compute_fuel_strategy(state: RaceState, extra_laps_margin: float = 0.8) -> d
     }
 
 
+def fuel_lasts_to_finish(state: RaceState) -> bool:
+    """True apenas em corrida e quando ha dados suficientes para afirmar que o tanque chega ao fim."""
+    if "race" not in (state.session_type or "").lower():
+        return False
+    return compute_fuel_strategy(state)["can_finish_without_pit"] is True
+
+
 def format_lap_time(seconds: float | None) -> str:
     """Formata tempo de volta em M:SS.mmm."""
     if seconds is None or seconds <= 0:

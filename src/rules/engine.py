@@ -6,7 +6,7 @@ import time
 
 from src.audio.alerts import AlertPriority, FIXED_ALERTS
 from src.audio.player import AudioPlayer
-from src.telemetry.state import RaceState, TrackSurface, TrackWetness
+from src.telemetry.state import RaceState, TrackSurface, TrackWetness, fuel_lasts_to_finish
 
 
 DEFAULT_ENABLED_RULES: dict[str, bool] = {
@@ -167,7 +167,9 @@ class RulesEngine:
 
         laps_rem = state.fuel.laps_remaining
         if on_track and laps_rem is not None:
-            if laps_rem <= self.config.low_fuel_laps_critical:
+            if laps_rem <= self.config.low_fuel_laps_warning and fuel_lasts_to_finish(state):
+                pass  # Tanque chega a bandeirada: nao arma o alerta, que ainda dispara se a conta mudar
+            elif laps_rem <= self.config.low_fuel_laps_critical:
                 if not self._fuel_critical_fired:
                     self._fuel_critical_fired = True
                     self._fuel_low_fired = True

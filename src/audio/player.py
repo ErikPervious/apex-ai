@@ -267,10 +267,11 @@ class AudioPlayer:
             last_key = self._last_played_by_key.get(key)
             if cooldown_sec > 0 and last_key is not None and (now - last_key) < cooldown_sec:
                 return False
-            # Alertas criticos e respostas solicitadas diretamente pelo piloto ignoram o cooldown global
+            # Alertas CRITICAL/HIGH disparam uma unica vez nas regras: descarta-los aqui os perderia de vez.
+            # Respostas solicitadas diretamente pelo piloto tambem ignoram o cooldown global.
             if (
                 not bypass_global_cooldown
-                and priority != AlertPriority.CRITICAL
+                and priority > AlertPriority.HIGH
                 and self._last_global_play > 0
                 and (now - self._last_global_play) < self.global_cooldown_sec
             ):

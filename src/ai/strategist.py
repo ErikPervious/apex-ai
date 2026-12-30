@@ -12,18 +12,26 @@ from pathlib import Path
 import re
 import threading
 import time
-from typing import Any
+from typing import Any, NamedTuple
 import unicodedata
 
 from dotenv import load_dotenv
 
 from src.actions.command_router import CommandAction, CommandRouter
 from src.actions.pit_controller import PitController
-from src.ai.env_config import get_env_api_key, is_valid_api_key, mask_api_key, normalize_api_key
+from src.ai.env_config import (
+    api_key_id,
+    get_env_api_keys,
+    is_valid_api_key,
+    mask_api_key,
+    normalize_api_key,
+    normalize_api_keys,
+)
 from src.ai.providers import (
     OpenAICompatClient,
     PROVIDER_MAP,
     classify_provider_error,
+    failure_scope,
     normalize_provider_model,
     normalize_provider_priority,
     parse_structured_engineer_response,
@@ -227,6 +235,18 @@ class StrategyResponse:
     executed_actions: list[str] = field(default_factory=list)
 
 
+class AISlot(NamedTuple):
+    """Uma combinacao que pode atender o piloto: provedor, chave e modelo."""
+
+    pid: str
+    key: str
+    model: str
+
+
+# Cada combinacao pode voltar a ser usada na mesma pergunta se a espera dela terminar no meio do caminho
+_MAX_TRIES_PER_SLOT = 2
+
+
 class RaceStrategist:
     """Estrategista sob demanda: comandos locais instantaneos + gateway multi-provedor de IA com failover."""
 
@@ -251,7 +271,7 @@ class RaceStrategist:
         history_ttl_sec: float = 300.0,
         provider_priority: list[str] | tuple[str, ...] | None = None,
         providers_config: dict[str, dict[str, Any]] | None = None,
-        provider_keys: dict[str, str] | None = None,
+        provider_keys: dict[str, str | list[str]] | None = None,
         env_path: Path | None = None,
     ) -> None:
         if env_path is not None:
@@ -283,6 +303,8 @@ class RaceStrategist:
         self._reply_seq = itertools.count(1)
         self._client = None
         self._fast_client = None
+        self._client_key: str | None = None
+        self._gemini_call = threading.local()
         self._openai_client = OpenAICompatClient()
         self._client_lock = threading.Lock()
         self._last_api_error: str | None = None
@@ -292,8 +314,10 @@ class RaceStrategist:
 
         self._provider_priority: list[str] = normalize_provider_priority(provider_priority)
         self._provider_configs: dict[str, dict[str, Any]] = {}
-        self._provider_keys: dict[str, str] = {}
+        self._provider_keys: dict[str, list[str]] = {}
         self._provider_runtime: dict[str, dict[str, Any]] = {}
+        # (pid, chave, modelo) -> (fim da espera, tipo, mensagem); "" vale para qualquer chave/modelo
+        self._blocks: dict[AISlot, tuple[float, str, str]] = {}
 
         for pid, spec in PROVIDER_MAP.items():
             raw_cfg = (providers_config or {}).get(pid) if isinstance(providers_config, dict) else None
@@ -312,21 +336,21 @@ class RaceStrategist:
                 "base_url": chosen_base_url,
             }
             if provider_keys is not None:
-                self._provider_keys[pid] = normalize_api_key(provider_keys.get(pid))
+                self._provider_keys[pid] = normalize_api_keys(provider_keys.get(pid))
             elif api_key is not None and providers_config is None:
-                self._provider_keys[pid] = normalize_api_key(api_key) if pid == "gemini" else ""
+                self._provider_keys[pid] = normalize_api_keys(api_key) if pid == "gemini" else []
             else:
-                self._provider_keys[pid] = get_env_api_key(spec.env_var) if spec.env_var else ""
+                self._provider_keys[pid] = get_env_api_keys(spec.env_var)
             self._provider_runtime[pid] = {
                 "status": "ready" if self._is_provider_usable_unlocked(pid) else ("disabled" if not chosen_enabled else "unconfigured"),
                 "error": None,
                 "cooldown_until": 0.0,
                 "last_latency_ms": None,
+                "last_slot": None,
             }
 
         if api_key is not None:
-            self._provider_keys["gemini"] = normalize_api_key(api_key)
-        self._api_key = self._provider_keys.get("gemini", "")
+            self._provider_keys["gemini"] = normalize_api_keys(api_key)
         self.model = self._provider_configs["gemini"]["model"]
         self._refresh_provider_status_unlocked("gemini")
 
@@ -423,9 +447,9 @@ class RaceStrategist:
         if spec is None or cfg is None or not cfg.get("enabled", False):
             return False
         if spec.protocol == "gemini_sdk":
-            return bool(_has_gemini_sdk() and is_valid_api_key(self._provider_keys.get(pid)))
+            return bool(_has_gemini_sdk() and self._provider_keys.get(pid))
         if spec.requires_api_key:
-            return is_valid_api_key(self._provider_keys.get(pid))
+            return bool(self._provider_keys.get(pid))
         return True
 
     def _refresh_provider_status_unlocked(self, pid: str) -> None:
@@ -445,7 +469,7 @@ class RaceStrategist:
         *,
         provider_priority: list[str] | tuple[str, ...] | None = None,
         providers_config: dict[str, dict[str, Any]] | None = None,
-        provider_keys: dict[str, str] | None = None,
+        provider_keys: dict[str, str | list[str]] | None = None,
     ) -> None:
         """Atualiza ordem, modelos, flags e chaves de todos os provedores ao vivo."""
         with self._client_lock:
@@ -465,6 +489,7 @@ class RaceStrategist:
                         cur["base_url"] = validate_ollama_base_url(patch.get("base_url"))
                     else:
                         cur["base_url"] = spec.base_url
+                    self._clear_blocks_unlocked(pid)
                     self._provider_runtime[pid]["cooldown_until"] = 0.0
                     self._provider_runtime[pid]["error"] = None
                     self._refresh_provider_status_unlocked(pid)
@@ -472,10 +497,9 @@ class RaceStrategist:
                 for pid, raw_k in provider_keys.items():
                     if pid not in PROVIDER_MAP:
                         continue
-                    clean_k = normalize_api_key(raw_k)
-                    self._provider_keys[pid] = clean_k
+                    self._provider_keys[pid] = normalize_api_keys(raw_k)
+                    self._clear_blocks_unlocked(pid)
                     if pid == "gemini":
-                        self._api_key = clean_k
                         self._client = None
                         self._fast_client = None
                     rt = self._provider_runtime[pid]
@@ -486,6 +510,65 @@ class RaceStrategist:
                     )
             self.model = self._provider_configs["gemini"]["model"]
             self._last_api_error = None
+
+    def get_provider_keys(self, provider_id: str) -> list[str]:
+        with self._client_lock:
+            return list(self._provider_keys.get(provider_id) or [])
+
+    def _clear_blocks_unlocked(self, pid: str) -> None:
+        for slot in [s for s in self._blocks if s.pid == pid]:
+            del self._blocks[slot]
+
+    def _provider_models_unlocked(self, pid: str) -> list[str]:
+        """Modelo escolhido primeiro; os demais so entram onde cada modelo tem cota propria."""
+        spec = PROVIDER_MAP[pid]
+        chosen = str(self._provider_configs[pid].get("model") or spec.default_model)
+        extras = spec.suggested_models if spec.rotates_models else ()
+        return list(dict.fromkeys((chosen, *extras)))
+
+    def _provider_slots_unlocked(self, pid: str) -> list[AISlot]:
+        """Ordem de uso: todos os modelos da 1a chave, depois os da 2a, e assim por diante."""
+        models = self._provider_models_unlocked(pid)
+        return [AISlot(pid, key, model) for key in (self._provider_keys.get(pid) or [""]) for model in models]
+
+    def _slot_block_unlocked(self, slot: AISlot, now: float) -> tuple[float, str, str] | None:
+        """Bloqueio ativo mais longo que atinge a combinacao, ou None se ela esta livre."""
+        active = [
+            block
+            for key in dict.fromkeys((slot.key, ""))
+            for model in dict.fromkeys((slot.model, ""))
+            if (block := self._blocks.get(AISlot(slot.pid, key, model))) is not None and block[0] > now
+        ]
+        return max(active, default=None)
+
+    def _next_slot(self, candidates: list[str], tried: dict[AISlot, int]) -> AISlot | None:
+        """Proxima combinacao livre, sempre relendo a prioridade desde o inicio.
+
+        Por isso, quando o 2o provedor esgota, o 1o e reavaliado antes de seguir para o 3o.
+        """
+        now = time.monotonic()
+        with self._client_lock:
+            pids = [p for p in self._provider_priority if p in candidates or self._is_provider_usable_unlocked(p)]
+            slots = [slot for pid in pids for slot in self._provider_slots_unlocked(pid)]
+            for slot in slots:
+                if tried.get(slot, 0) < _MAX_TRIES_PER_SLOT and self._slot_block_unlocked(slot, now) is None:
+                    return slot
+            if tried:
+                return None
+            # Tudo em espera: arrisca uma unica vez a combinacao que libera primeiro
+            waiting = [
+                (block[0], i)
+                for i, slot in enumerate(slots)
+                if (block := self._slot_block_unlocked(slot, now)) is not None and block[1] != "fatal"
+            ]
+            return slots[min(waiting)[1]] if waiting else None
+
+    def _describe_slot(self, slot: AISlot) -> str:
+        """Nome para logs, com a posicao da chave e nunca o valor dela."""
+        with self._client_lock:
+            keys = self._provider_keys.get(slot.pid) or []
+        key_txt = f" chave {keys.index(slot.key) + 1}" if len(keys) > 1 and slot.key in keys else ""
+        return f"{PROVIDER_MAP[slot.pid].name}{key_txt} ({slot.model})"
 
     def _get_ready_candidates(self) -> list[str]:
         now = time.monotonic()
@@ -508,9 +591,14 @@ class RaceStrategist:
                 return [cooling_non_fatal[0][1]]
             return []
 
-    def _record_provider_success(self, pid: str, model: str, latency_ms: int) -> None:
+    def _record_provider_success(self, slot: AISlot, latency_ms: int) -> None:
+        pid, key, model = slot
         with self._client_lock:
+            for k in (key, ""):
+                for m in (model, ""):
+                    self._blocks.pop(AISlot(pid, k, m), None)
             rt = self._provider_runtime[pid]
+            rt["last_slot"] = slot
             rt["status"] = "ok"
             rt["error"] = None
             rt["cooldown_until"] = 0.0
@@ -519,15 +607,67 @@ class RaceStrategist:
             self._last_model_used = model
             self._last_api_error = None
 
-    def _record_provider_failure(self, pid: str, exc: Exception) -> tuple[str, str]:
+    def _record_provider_failure(self, slot: AISlot, exc: Exception) -> tuple[str, str]:
+        pid = slot.pid
         spec = PROVIDER_MAP[pid]
         kind, friendly, cooldown_sec = classify_provider_error(spec.name, exc)
+        scope = failure_scope(spec, kind, exc)
+        blocked = AISlot(
+            pid,
+            slot.key if scope in ("slot", "key") else "",
+            slot.model if scope in ("slot", "model") else "",
+        )
+        now = time.monotonic()
         with self._client_lock:
+            self._blocks[blocked] = (now + cooldown_sec, kind, friendly)
+            blocks = [self._slot_block_unlocked(s, now) for s in self._provider_slots_unlocked(pid)]
             rt = self._provider_runtime[pid]
-            rt["error"] = friendly
-            rt["cooldown_until"] = time.monotonic() + cooldown_sec
-            rt["status"] = "error" if kind == "fatal" else "cooldown"
+            active = [b for b in blocks if b is not None]
+            if len(active) < len(blocks):
+                # Ainda ha chave/modelo livre: o provedor segue disponivel
+                rt["error"] = None
+                rt["cooldown_until"] = 0.0
+                rt["status"] = "ready"
+            else:
+                until, main_kind, main_msg = min([b for b in active if b[1] != "fatal"] or active)
+                rt["error"] = main_msg
+                rt["cooldown_until"] = until
+                rt["status"] = "error" if main_kind == "fatal" else "cooldown"
         return kind, friendly
+
+    def _public_slot_status_unlocked(self, slot: AISlot, now: float) -> dict[str, Any]:
+        block = self._slot_block_unlocked(slot, now)
+        if block is None:
+            return {"status": "ready", "cooldown_remaining_sec": 0, "error": None}
+        return {
+            "status": "error" if block[1] == "fatal" else "cooldown",
+            "cooldown_remaining_sec": max(1, int(round(block[0] - now))),
+            "error": block[2],
+        }
+
+    def _public_keys_unlocked(self, pid: str, now: float) -> list[dict[str, Any]]:
+        """Situacao de cada chave cadastrada, sempre mascarada."""
+        models = self._provider_models_unlocked(pid)
+        last_slot = self._provider_runtime[pid].get("last_slot")
+        out: list[dict[str, Any]] = []
+        for key in self._provider_keys.get(pid) or []:
+            per_model = [{"model": m, **self._public_slot_status_unlocked(AISlot(pid, key, m), now)} for m in models]
+            waiting = [m for m in per_model if m["status"] == "cooldown"]
+            summary = next((m for m in per_model if m["status"] == "ready"), None) or min(
+                waiting or per_model, key=lambda m: m["cooldown_remaining_sec"]
+            )
+            out.append(
+                {
+                    "id": api_key_id(key),
+                    "masked": mask_api_key(key),
+                    "status": summary["status"],
+                    "cooldown_remaining_sec": summary["cooldown_remaining_sec"],
+                    "error": summary["error"],
+                    "active_model": last_slot.model if last_slot is not None and last_slot.key == key else None,
+                    "models": per_model,
+                }
+            )
+        return out
 
     def get_providers_public_state(self) -> dict[str, Any]:
         now = time.monotonic()
@@ -541,7 +681,7 @@ class RaceStrategist:
                 cfg = self._provider_configs[pid]
                 rt = self._provider_runtime[pid]
                 usable = self._is_provider_usable_unlocked(pid)
-                has_key = is_valid_api_key(self._provider_keys.get(pid)) if spec.requires_api_key else True
+                keys = self._provider_keys.get(pid) or []
                 if usable:
                     configured_count += 1
                     if active_pid is None:
@@ -567,8 +707,11 @@ class RaceStrategist:
                         "requires_api_key": spec.requires_api_key,
                         "enabled": bool(cfg.get("enabled", False)),
                         "configured": usable,
-                        "has_key": has_key if spec.requires_api_key else False,
-                        "key_masked": mask_api_key(self._provider_keys.get(pid)) if spec.requires_api_key else "",
+                        "has_key": bool(keys) and spec.requires_api_key,
+                        "key_masked": mask_api_key(keys[0]) if keys and spec.requires_api_key else "",
+                        "keys": self._public_keys_unlocked(pid, now) if spec.requires_api_key else [],
+                        "rotates_models": spec.rotates_models,
+                        "shared_rate_limit": spec.shared_rate_limit,
                         "model": str(cfg.get("model") or spec.default_model),
                         "suggested_models": list(spec.suggested_models),
                         "base_url": str(cfg.get("base_url") or spec.base_url),
@@ -582,9 +725,9 @@ class RaceStrategist:
                 )
             primary_masked = ""
             if self._provider_keys.get("gemini"):
-                primary_masked = mask_api_key(self._provider_keys["gemini"])
+                primary_masked = mask_api_key(self._provider_keys["gemini"][0])
             elif active_pid and PROVIDER_MAP[active_pid].requires_api_key:
-                primary_masked = mask_api_key(self._provider_keys.get(active_pid))
+                primary_masked = mask_api_key(self._provider_keys[active_pid][0])
             return {
                 "configured": configured_count > 0,
                 "configured_count": configured_count,
@@ -604,11 +747,10 @@ class RaceStrategist:
             return any(self._is_provider_usable_unlocked(pid) for pid in self._provider_priority)
 
     def set_api_key(self, api_key: str | None) -> bool:
-        """Atualiza a chave Gemini ao vivo sem reiniciar o aplicativo."""
+        """Define a unica chave Gemini ao vivo sem reiniciar o aplicativo."""
         with self._client_lock:
-            clean = normalize_api_key(api_key)
-            self._api_key = clean
-            self._provider_keys["gemini"] = clean
+            self._provider_keys["gemini"] = normalize_api_keys(api_key)
+            self._clear_blocks_unlocked("gemini")
             self._client = None
             self._fast_client = None
             self._last_api_error = None
@@ -621,18 +763,17 @@ class RaceStrategist:
             return any(self._is_provider_usable_unlocked(pid) for pid in self._provider_priority)
 
     def get_provider_key(self, provider_id: str) -> str:
-        pid = (provider_id or "").strip().lower()
-        with self._client_lock:
-            return str(self._provider_keys.get(pid, "") or "")
+        """Primeira chave cadastrada do provedor (usada pelo reconhecimento de voz via Groq)."""
+        keys = self.get_provider_keys((provider_id or "").strip().lower())
+        return keys[0] if keys else ""
 
     def get_api_key_masked(self) -> str:
         with self._client_lock:
-            gem = mask_api_key(self._provider_keys.get("gemini"))
-            if gem:
-                return gem
+            if self._provider_keys.get("gemini"):
+                return mask_api_key(self._provider_keys["gemini"][0])
             for pid in self._provider_priority:
                 if PROVIDER_MAP[pid].requires_api_key and self._is_provider_usable_unlocked(pid):
-                    return mask_api_key(self._provider_keys.get(pid))
+                    return mask_api_key(self._provider_keys[pid][0])
             return ""
 
     def _get_client(self, *, fast_failover: bool = False):
@@ -640,9 +781,13 @@ class RaceStrategist:
         if genai_mod is None or types_mod is None:
             raise RuntimeError("Pacote 'google-genai' nao instalado.")
         with self._client_lock:
-            key = self._provider_keys.get("gemini") or self._api_key
+            key = getattr(self._gemini_call, "key", "") or next(iter(self._provider_keys.get("gemini") or []), "")
             if not is_valid_api_key(key):
                 raise RuntimeError("GEMINI_API_KEY nao configurada.")
+            if self._client_key not in (None, key):
+                self._client = None
+                self._fast_client = None
+            self._client_key = key
             if fast_failover and hasattr(types_mod, "HttpOptions"):
                 if self._client is not None and not isinstance(self._client, genai_mod.Client):
                     return self._client
@@ -813,23 +958,32 @@ class RaceStrategist:
         if candidates:
             fatal_errors: list[str] = []
             non_fatal_seen = False
-            for idx, pid in enumerate(candidates):
+            tried: dict[AISlot, int] = {}
+            failed: tuple[str, str] | None = None
+            while (slot := self._next_slot(candidates, tried)) is not None:
+                pid = slot.pid
                 spec = PROVIDER_MAP[pid]
+                tried[slot] = tried.get(slot, 0) + 1
+                if failed is not None:
+                    next_desc = self._describe_slot(slot)
+                    logger.warning("[FAILOVER IA] %s falhou (%s) — tentando %s.", *failed, next_desc)
+                    print(f"[FAILOVER IA] {failed[0]} falhou ({failed[1]}) — tentando {next_desc}...", flush=True)
                 with self._client_lock:
                     cfg = dict(self._provider_configs[pid])
-                    key = self._provider_keys.get(pid, "")
+                    only_option = len(candidates) == 1 and len(self._provider_keys.get(pid) or []) <= 1
                 t_p0 = time.monotonic()
                 try:
                     if spec.protocol == "gemini_sdk":
-                        self._allow_gemini_transient_retry = len(candidates) == 1
+                        self._allow_gemini_transient_retry = only_option
+                        self._gemini_call.key = slot.key
                         text, raw_actions = self._call_gemini_structured(question, context_json)
                     else:
                         prompt = self._build_gemini_prompt(question, context_json)
                         raw_text = self._openai_client.chat_completion(
                             provider_id=pid,
                             base_url=str(cfg.get("base_url") or spec.base_url),
-                            api_key=key,
-                            model=str(cfg.get("model") or spec.default_model),
+                            api_key=slot.key,
+                            model=slot.model,
                             system_prompt=ENGINEER_SYSTEM_PROMPT,
                             user_prompt=prompt,
                             temperature=self.temperature,
@@ -838,7 +992,7 @@ class RaceStrategist:
                         )
                         text, raw_actions = parse_structured_engineer_response(raw_text)
                     p_ms = int((time.monotonic() - t_p0) * 1000)
-                    self._record_provider_success(pid, str(cfg.get("model") or spec.default_model), p_ms)
+                    self._record_provider_success(slot, p_ms)
                     if raw_actions:
                         valid = self._router.validate_raw_actions(raw_actions)
                         if valid:
@@ -861,19 +1015,17 @@ class RaceStrategist:
                     source = "gemini" if pid == "gemini" else pid
                     break
                 except Exception as exc:
-                    kind, friendly = self._record_provider_failure(pid, exc)
+                    kind, friendly = self._record_provider_failure(slot, exc)
                     if kind == "fatal":
                         fatal_errors.append(friendly)
                     else:
                         non_fatal_seen = True
-                    next_pid = candidates[idx + 1] if (idx + 1) < len(candidates) else None
-                    if next_pid is not None:
-                        logger.warning("[FAILOVER IA] %s falhou (%s) — tentando %s.", pid, kind, next_pid)
-                        print(f"[FAILOVER IA] {spec.name} falhou ({kind}) — tentando {PROVIDER_MAP[next_pid].name}...", flush=True)
-                    else:
-                        logger.warning("Falha na API %s (%s). Usando fallback local.", spec.name, exc)
-                        print(f"[AVISO IA] {friendly} Usando resposta local.", flush=True)
+                    failed = (self._describe_slot(slot), kind)
+                    last_failure = (spec.name, exc, friendly)
             else:
+                if failed is not None:
+                    logger.warning("Falha na API %s (%s). Usando fallback local.", *last_failure[:2])
+                    print(f"[AVISO IA] {last_failure[2]} Usando resposta local.", flush=True)
                 if fatal_errors and not non_fatal_seen:
                     with self._client_lock:
                         self._last_api_error = fatal_errors[0]
@@ -1005,6 +1157,7 @@ class RaceStrategist:
         provider_id: str,
         *,
         api_key: str | None = None,
+        key_id: str | None = None,
         model: str | None = None,
         base_url: str | None = None,
     ) -> dict[str, Any]:
@@ -1016,7 +1169,10 @@ class RaceStrategist:
 
         with self._client_lock:
             cur_cfg = dict(self._provider_configs[pid])
-            stored_key = self._provider_keys.get(pid, "")
+            keys = self._provider_keys.get(pid) or []
+            if key_id:
+                keys = [k for k in keys if api_key_id(k) == key_id]
+            stored_key = keys[0] if keys else ""
 
         eff_key = normalize_api_key(api_key) if api_key is not None and normalize_api_key(api_key) else stored_key
         eff_model = normalize_provider_model(pid, str(model or cur_cfg.get("model") or spec.default_model).strip() or spec.default_model)
@@ -1354,14 +1510,17 @@ class RaceStrategist:
             )
             fatal_errors: list[str] = []
             non_fatal_seen = False
-            for pid in candidates:
+            tried: dict[AISlot, int] = {}
+            while (slot := self._next_slot(candidates, tried)) is not None:
+                pid = slot.pid
                 spec = PROVIDER_MAP[pid]
+                tried[slot] = tried.get(slot, 0) + 1
                 with self._client_lock:
                     cfg = dict(self._provider_configs[pid])
-                    key = self._provider_keys.get(pid, "")
                 t0 = time.monotonic()
                 try:
                     if spec.protocol == "gemini_sdk":
+                        self._gemini_call.key = slot.key
                         client = self._get_client()
                         t_cfg = self._build_thinking_config()
                         cfg_kwargs: dict[str, Any] = {"temperature": 0.25, "max_output_tokens": 260}
@@ -1392,19 +1551,20 @@ class RaceStrategist:
                         txt = self._openai_client.chat_completion(
                             provider_id=pid,
                             base_url=str(cfg.get("base_url") or spec.base_url),
-                            api_key=key,
-                            model=str(cfg.get("model") or spec.default_model),
+                            api_key=slot.key,
+                            model=slot.model,
                             system_prompt="Você é um engenheiro de corrida sênior do iRacing. Responda exatamente no formato pedido.",
                             user_prompt=prompt,
                             temperature=0.25,
                             max_tokens=260,
                             json_mode=False,
                         )
-                    self._record_provider_success(pid, str(cfg.get("model") or spec.default_model), int((time.monotonic() - t0) * 1000))
-                    if txt:
-                        return txt
+                    if not txt:
+                        raise RuntimeError(f"{spec.name} retornou resposta vazia.")
+                    self._record_provider_success(slot, int((time.monotonic() - t0) * 1000))
+                    return txt
                 except Exception as exc:
-                    kind, friendly = self._record_provider_failure(pid, exc)
+                    kind, friendly = self._record_provider_failure(slot, exc)
                     if kind == "fatal":
                         fatal_errors.append(friendly)
                     else:

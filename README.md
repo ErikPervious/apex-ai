@@ -30,6 +30,7 @@ Configure uma ou mais chaves diretamente em **Configurações → Inteligência 
 
 * **6 provedores suportados:** `Google Gemini`, `Groq`, `OpenRouter`, `xAI Grok`, `OpenAI` e **`Ollama (Local)`** (loopback).
 * **Failover & Circuit Breaker:** se um provedor atingir limite (`429`), oscilar (`503`) ou der timeout, o `RaceStrategist` alterna automaticamente para o próximo da fila e coloca o provedor instável em cooldown.
+* **Várias chaves por provedor:** use **Adicionar chave** para cadastrar quantas quiser. No limite (`429`), o app espera o tempo informado pelo provedor e segue a fila: outros modelos da mesma chave (Groq), próxima chave e, por fim, próximo provedor. Chaves da mesma conta dividem o mesmo limite; confira os termos do provedor antes de usar mais de uma conta.
 * **Validação Estruturada (Pydantic v2):** parsing rígido de JSON com *whitelist* estrita de ações (`pit`, `chat`, `overlays`, `navegação` e `volume`) e fallback local determinístico em caso de falha ou modo offline.
 * **Segurança:** chaves de API são gravadas **exclusivamente** no `.env` local (nunca em `config/settings.yaml`) e mascaradas nos relatórios de crash e na interface.
 

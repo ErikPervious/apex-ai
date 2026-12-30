@@ -111,6 +111,18 @@ class RoutedExecution:
     executed_descriptions: list[str] = field(default_factory=list)
 
 
+def _as_bool(value: Any, default: bool) -> bool:
+    """Interpreta booleanos da IA, que as vezes chegam como texto ("false" nao pode virar True)."""
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if norm in ("true", "1", "yes", "sim", "on"):
+            return True
+        if norm in ("false", "0", "no", "nao", "não", "off", "null", "none", ""):
+            return False
+        return default
+    return bool(value)
+
+
 def _normalize(text: str) -> str:
     nfkd = unicodedata.normalize("NFKD", text.lower())
     clean = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
@@ -1206,10 +1218,10 @@ class CommandRouter:
                     CommandAction(
                         "change_tires",
                         {
-                            "lf": bool(params.get("lf", False)),
-                            "rf": bool(params.get("rf", False)),
-                            "lr": bool(params.get("lr", False)),
-                            "rr": bool(params.get("rr", False)),
+                            "lf": _as_bool(params.get("lf"), False),
+                            "rf": _as_bool(params.get("rf"), False),
+                            "lr": _as_bool(params.get("lr"), False),
+                            "rr": _as_bool(params.get("rr"), False),
                         },
                     )
                 )
@@ -1274,9 +1286,9 @@ class CommandRouter:
             elif name == "set_overlay":
                 target = str(params.get("target") or "").strip().lower()
                 if target in VALID_OVERLAY_IDS or target == "all":
-                    validated.append(CommandAction("set_overlay", {"target": target, "enabled": bool(params.get("enabled", True))}))
+                    validated.append(CommandAction("set_overlay", {"target": target, "enabled": _as_bool(params.get("enabled", True), True)}))
             elif name == "set_overlays_locked":
-                validated.append(CommandAction("set_overlays_locked", {"locked": bool(params.get("locked", True))}))
+                validated.append(CommandAction("set_overlays_locked", {"locked": _as_bool(params.get("locked", True), True)}))
             else:
                 validated.append(CommandAction(name))
         return validated

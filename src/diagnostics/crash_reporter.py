@@ -21,9 +21,9 @@ YOUTUBE_CHANNEL_URL = "https://www.youtube.com/@PerviousEight47"
 _MAX_URL_BODY_CHARS = 2400
 _USER_PATH_RE = re.compile(r"([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\s\"']+)", re.IGNORECASE)
 _API_KEY_RE = re.compile(
-    r"(?:AIza[0-9A-Za-z\-_]{20,}|gsk_[0-9A-Za-z]{20,}|sk-or-v1-[0-9A-Za-z]{20,}|xai-[0-9A-Za-z\-_]{20,}|sk-(?:proj-)?[0-9A-Za-z\-_]{20,})"
+    r"(?:AIza[0-9A-Za-z\-_]{20,}|AQ\.[0-9A-Za-z\-_]{20,}|gsk_[0-9A-Za-z]{20,}|sk-or-v1-[0-9A-Za-z]{20,}|xai-[0-9A-Za-z\-_]{20,}|sk-(?:proj-)?[0-9A-Za-z\-_]{20,})"
 )
-_ENV_KEY_RE = re.compile(r"((?:GEMINI|GROQ|OPENROUTER|XAI|OPENAI|CUSTOM_AI)_API_KEY\s*=\s*)([^\s\"']+)", re.IGNORECASE)
+_ENV_KEY_RE = re.compile(r"((?:GEMINI|GROQ|OPENROUTER|XAI|OPENAI|CUSTOM_AI)_API_KEY(?:_\d+)?\s*=\s*)([^\s\"']+)", re.IGNORECASE)
 
 
 def sanitize_text(text: str) -> str:

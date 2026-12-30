@@ -143,6 +143,21 @@ export interface PitExitProjection {
   in_traffic?: boolean;
 }
 
+export interface AIProviderKeyState {
+  id: string;
+  masked: string;
+  status: 'ready' | 'cooldown' | 'error';
+  cooldown_remaining_sec: number;
+  error: string | null;
+  active_model: string | null;
+  models: {
+    model: string;
+    status: 'ready' | 'cooldown' | 'error';
+    cooldown_remaining_sec: number;
+    error: string | null;
+  }[];
+}
+
 export interface AIProviderState {
   id: string;
   name: string;
@@ -156,6 +171,9 @@ export interface AIProviderState {
   configured: boolean;
   has_key: boolean;
   key_masked: string;
+  keys?: AIProviderKeyState[];
+  rotates_models?: boolean;
+  shared_rate_limit?: boolean;
   model: string;
   suggested_models: string[];
   base_url: string;

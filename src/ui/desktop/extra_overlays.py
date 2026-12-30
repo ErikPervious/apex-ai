@@ -11,7 +11,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
-from src.telemetry.state import RaceState, RivalInfo, decode_pit_service_plan, format_lap_time
+from src.telemetry.state import RaceState, RivalInfo, decode_pit_service_plan, format_lap_time, fuel_lasts_to_finish
 from src.ui.desktop.assets import make_font
 
 
@@ -384,7 +384,7 @@ class MiniFuelWidget(QWidget):
             m_col = QColor("#4ade80" if margin >= 0.5 else ("#fbbf24" if margin >= -1.0 else "#f87171"))
             brd = QColor("#22c55e" if margin >= 0.5 else ("#f59e0b" if margin >= -1.0 else "#ef4444"))
             m_txt = f"{margin:+.1f}v"
-        elif laps_rem is not None and laps_rem <= 1.5:
+        elif laps_rem is not None and laps_rem <= 1.5 and not (self._state is not None and fuel_lasts_to_finish(self._state)):
             m_col, brd, m_txt = QColor("#f87171"), QColor("#ef4444"), "CRÍTICO"
         else:
             m_col, brd, m_txt = QColor("#94a3b8"), QColor("#2b3849"), "--"

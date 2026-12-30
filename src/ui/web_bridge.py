@@ -27,7 +27,13 @@ from src.rules.engine import RulesEngine
 from src.telemetry.car_brands import detect_car_category
 from src.telemetry.irating_calc import format_irating_k
 from src.telemetry.session_store import SessionStore
-from src.telemetry.state import RaceState, compute_fuel_strategy, decode_pit_service_plan, format_lap_time
+from src.telemetry.state import (
+    RaceState,
+    compute_fuel_strategy,
+    decode_pit_service_plan,
+    format_lap_time,
+    fuel_lasts_to_finish,
+)
 from src.updater.integrity import verify_self_integrity
 from src.updater.updater import check_for_updates
 from src.version import __version__, get_resource_path
@@ -210,13 +216,14 @@ def _build_banner(state: RaceState) -> dict[str, str]:
         return {"level": "critical", "text": "BANDEIRA DE REPARO OBRIGATÓRIO", "sub": "Entre nos boxes imediatamente"}
     if "black" in state.active_flags:
         return {"level": "critical", "text": "BANDEIRA PRETA ATIVA", "sub": "Verifique penalidade / direção de prova"}
-    if state.fuel.laps_remaining is not None and state.fuel.laps_remaining <= 1.5:
+    needs_fuel = state.fuel.laps_remaining is not None and not fuel_lasts_to_finish(state)
+    if needs_fuel and state.fuel.laps_remaining <= 1.5:
         return {
             "level": "critical",
             "text": "COMBUSTÍVEL CRÍTICO — BOX NESTA VOLTA",
             "sub": f"Restam apenas {state.fuel.laps_remaining:.1f} voltas",
         }
-    if state.fuel.laps_remaining is not None and state.fuel.laps_remaining <= 3.0:
+    if needs_fuel and state.fuel.laps_remaining <= 3.0:
         return {
             "level": "warning",
             "text": "COMBUSTÍVEL BAIXO — PLANEJE O BOX",
@@ -1269,6 +1276,7 @@ class WebUIBridge:
             return web.json_response({"ok": False, "error": "JSON inválido"}, status=400)
         provider_id = str(body.get("provider_id") or "").strip().lower()
         api_key = body.get("api_key")
+        key_id = body.get("key_id")
         model = body.get("model")
         base_url = body.get("base_url")
         if not provider_id:
@@ -1279,6 +1287,7 @@ class WebUIBridge:
             lambda: self.app.strategist.test_provider(
                 provider_id,
                 api_key=str(api_key) if api_key is not None else None,
+                key_id=str(key_id) if key_id is not None else None,
                 model=str(model) if model is not None else None,
                 base_url=str(base_url) if base_url is not None else None,
             ),
